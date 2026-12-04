@@ -29,11 +29,10 @@
 #include "core/mods/dsmod_module_extensions.h"
 #include "core/mods/modules/dsmod_module_sdk.h"
 
-// stb_image's implementation, once (ut_gm.h only needs its declarations)
+// stb_image implementation is enabled here; ut_gm.h includes stb_image.h.
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
-#include "stb_image.h"
 
 #include "ut_gm.h"
 #include "ut_scan.h"
