@@ -1,0 +1,323 @@
+{
+ "format": 1,
+ "name": "Undertale",
+ "title_id": "010080B00AD66000",
+ "_about": "Undertale (Switch) companion. Draft 0.1: stats + pause-menu cursor. Art comes from the player's own game.win via the module; only font metrics (fnt_main.vafn) ship.",
+ "min_runtime": 20,
+ "canvas_w": 1240,
+ "canvas_h": 1080,
+ "background": "#FF000000",
+ "requires_module": true,
+ "module_tick_hidden": true,
+ "font": "file:fnt_main.vafn",
+ "font_atlas": "module:ut:atlas:fnt_main:1",
+ "pages": [
+  {
+   "id": "menu",
+   "title": "Menu",
+   "widgets": [
+    {
+     "type": "rect",
+     "rect": [
+      0,
+      0,
+      1240,
+      1080
+     ],
+     "bg": "#FF000000",
+     "color": "#FF000000",
+     "frame": 0
+    },
+    {
+     "type": "rect",
+     "rect": [
+      52,
+      32,
+      548,
+      424
+     ],
+     "color": "#FFFFFFFF",
+     "bg": "#FF000000",
+     "frame": 10
+    },
+    {
+     "type": "label",
+     "rect": [
+      100,
+      40,
+      0,
+      0
+     ],
+     "text_scale": 4,
+     "color": "#FFFFFFFF",
+     "bind_text": "ut_name",
+     "need_bind": "ut_found"
+    },
+    {
+     "type": "label",
+     "rect": [
+      100,
+      170,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "LV"
+    },
+    {
+     "type": "value",
+     "rect": [
+      300,
+      170,
+      0,
+      0
+     ],
+     "bind": "ut_lv",
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "need_bind": "ut_found"
+    },
+    {
+     "type": "label",
+     "rect": [
+      100,
+      250,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "HP"
+    },
+    {
+     "type": "value",
+     "rect": [
+      300,
+      250,
+      0,
+      0
+     ],
+     "bind": "ut_hp",
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "max_bind": "ut_maxhp",
+     "max_sep": "/",
+     "need_bind": "ut_found"
+    },
+    {
+     "type": "label",
+     "rect": [
+      100,
+      330,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "$"
+    },
+    {
+     "type": "value",
+     "rect": [
+      300,
+      330,
+      0,
+      0
+     ],
+     "bind": "ut_gold",
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "need_bind": "ut_found"
+    },
+    {
+     "type": "rect",
+     "rect": [
+      640,
+      32,
+      556,
+      416
+     ],
+     "color": "#FFFFFFFF",
+     "bg": "#FF000000",
+     "frame": 10
+    },
+    {
+     "type": "label",
+     "rect": [
+      790,
+      84,
+      0,
+      0
+     ],
+     "text_scale": 4,
+     "color": "#FFFFFFFF",
+     "bind_text": "ut_area"
+    },
+    {
+     "type": "label",
+     "rect": [
+      750,
+      200,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "bind_text": "ut_sub"
+    },
+    {
+     "type": "rect",
+     "rect": [
+      54,
+      496,
+      544,
+      568
+     ],
+     "color": "#FFFFFFFF",
+     "bg": "#FF000000",
+     "frame": 10
+    },
+    {
+     "type": "label",
+     "rect": [
+      84,
+      530,
+      0,
+      0
+     ],
+     "text_scale": 1,
+     "color": "#FFFFFFFF",
+     "bind_text": "ut_status"
+    },
+    {
+     "type": "rect",
+     "rect": [
+      646,
+      496,
+      550,
+      548
+     ],
+     "color": "#FFFFFFFF",
+     "bg": "#FF000000",
+     "frame": 10
+    },
+    {
+     "type": "label",
+     "rect": [
+      810,
+      530,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "ITEM"
+    },
+    {
+     "type": "label",
+     "rect": [
+      810,
+      620,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "STAT"
+    },
+    {
+     "type": "label",
+     "rect": [
+      810,
+      710,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "CELL"
+    },
+    {
+     "type": "label",
+     "rect": [
+      810,
+      800,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "MAP"
+    },
+    {
+     "type": "label",
+     "rect": [
+      810,
+      890,
+      0,
+      0
+     ],
+     "text_scale": 3,
+     "color": "#FFFFFFFF",
+     "text": "SETTINGS"
+    },
+    {
+     "type": "image",
+     "rect": [
+      720,
+      540,
+      80,
+      80
+     ],
+     "src": "module:ut:spr:spr_heart:0:5",
+     "need_bind": "ut_cur0"
+    },
+    {
+     "type": "image",
+     "rect": [
+      720,
+      630,
+      80,
+      80
+     ],
+     "src": "module:ut:spr:spr_heart:0:5",
+     "need_bind": "ut_cur1"
+    },
+    {
+     "type": "image",
+     "rect": [
+      720,
+      720,
+      80,
+      80
+     ],
+     "src": "module:ut:spr:spr_heart:0:5",
+     "need_bind": "ut_cur2"
+    },
+    {
+     "type": "image",
+     "rect": [
+      720,
+      810,
+      80,
+      80
+     ],
+     "src": "module:ut:spr:spr_heart:0:5",
+     "need_bind": "ut_cur3"
+    },
+    {
+     "type": "image",
+     "rect": [
+      720,
+      900,
+      80,
+      80
+     ],
+     "src": "module:ut:spr:spr_heart:0:5",
+     "need_bind": "ut_cur4"
+    }
+   ]
+  }
+ ]
+}
