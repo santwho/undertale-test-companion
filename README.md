@@ -1,68 +1,71 @@
-# Undertale (Switch) companion para Eden Duo — v0.2
+# Undertale (Switch) companion para Eden Duo — v0.4
 
-Pantalla inferior del AYN Thor con el menú de Undertale. Basado en el companion de VA-11 Hall-A (también GameMaker).
-Solo lee la memoria del juego; no escribe nada. Build soportado: `4FCC0B0A5B4C63F5…`, Title ID `010080B00AD66000`.
+Pantalla inferior del AYN Thor con pantallas que el módulo elige solo:
 
-## Qué cambió en v0.2
+1. **NO FILE**: sin partida (o mientras no encuentra nada). Corazón rojo y "Human has not fallen... for now.".
+2. **CONTINUAR** (pantalla de título con partida guardada): de fondo la sala del punto de guardado, Frisk caminando en el centro,
+   y arriba tu nombre, LV y tiempo, con el nombre del lugar debajo. Frisk anda mientras tu LOVE sea 1 a 9, se queda quieto de LOVE 10 a 18
+   y es Chara desde LOVE 19.
+3. **EN JUEGO**: el menú de pausa (botón X): stats arriba a la izquierda, lista ITEM/STAT/CELL/MAP/SETTINGS con el corazón, y el cuadro de abajo
+   a la izquierda con el detalle de lo seleccionado (STAT ya funciona; ITEM, CELL, MAP y SETTINGS dicen "(pronto)").
 
-- **Letras del tamaño del preview.** Todo el texto ahora lo dibuja el módulo con la `fnt_main` de tu `game.win`
-  (`module:ut:text:…`) en imágenes de tamaño fijo, así el manifest ya no depende de la fuente del host. Compruebo
-  en PC que cada glifo es idéntico al atlas del juego y que ninguna imagen se estira (`research/preview_*.png`).
-- **Título:** sin partida cargada (`ut_found = 0`) solo se ve el logo de Undertale (`spr_undertaletitle`).
-- **Personaje en el cuadro de abajo a la izquierda, según LV:** 1–9 Frisk caminando (4 frames), 10–18 Frisk quieto,
-  19–20 Chara. (Pediste el LV 10 en los dos rangos: lo dejé en "quieto".)
-- **STAT:** con el menú abierto en STAT, ese cuadro muestra AT, DF, EXP, NEXT y KILLS en lugar del personaje.
-- **Corazón:** igual que antes (`ut_cur0..4`), una fila a la vez.
-- **Workflow de GitHub incluido** (`.github/workflows/build-undertale.yml`): el README anterior lo mencionaba pero no venía en el zip.
-- El manifest ahora se genera con `tools/gen_manifest.py` (edita el layout ahí y vuelve a correrlo).
+4. **COMBATE (experimental)**: cuando `inbattle` está activo muestra la caja de pelea, el corazón moviéndose durante el turno enemigo,
+   el nombre y HP del enemigo, de quién es el turno y tu nombre/LV/HP. Es un experimento: ver la sección siguiente.
 
-## 1. Compilarlo (GitHub, sin instalar nada)
+Todo el arte (fuente, corazón, sala, Frisk, Chara) sale de TU `game.win` en tiempo de ejecución; el paquete solo lleva las medidas de la fuente.
+Vista previa de las pantallas: `research/preview_v04.png` (los datos de la imagen, como "Pork", son solo un ejemplo: en el paquete el nombre, LV, HP y oro salen de tu partida).
 
-1. Haz un **fork** de tu copia del repo `eden-duo-companions` (o sube esta carpeta encima de ella): este paquete añade
-   `native/undertale/`, `packages/Undertale/` y `.github/workflows/build-undertale.yml`. El workflow usa
-   `tools/build_dualscreen_package.py`, que ya viene en ese repo.
-2. En GitHub: **Actions → Build Undertale companion → Run workflow**.
-3. Al terminar (unos minutos), descarga el artefacto **undertale-dsmod**: es `010080B00AD66000.dsmod.zip`.
+Build soportado: Build ID `4FCC0B0A5B4C63F5…`, Title ID `010080B00AD66000`.
 
-El workflow baja las cabeceras del SDK de `igawa6/eden-duo` (rama `main`; puedes poner otra rama o tag al lanzarlo)
-y `stb_image.h`, y compila para `android-arm64-v8a` con el NDK del runner.
+## Experimento de combate (v0.4)
 
-## 2. Instalar y probar
+- **La caja** sale de `global.idealborder` (izquierda, derecha, arriba, abajo; es una suposición sobre el orden). El módulo la dibuja como una imagen
+  de pantalla completa que se renueva solo cuando la caja cambia.
+- **El corazón** es lo difícil: su posición no es una variable global, sino un campo interno del objeto `obj_heart`. El módulo lo busca durante el turno enemigo
+  (`mnfight == 2`, también una suposición) con dos pruebas: (1) un par de coordenadas dentro de la caja con el índice del objeto (752) y del sprite (46)
+  guardados cerca, y (2) si eso falla, el par que se mueve en pasos pequeños sin salir de la caja. Tarda como 1 segundo en encontrarlo en cada combate.
+- La línea de abajo de la pantalla de combate dice qué pasó: `soul locked: object+sprite signature` (mejor caso), `locked: movement` (plan B),
+  `no mover found; move the heart` o `lost`. Si el corazón no aparece, esa línea y una foto de la pantalla bastan para ajustar.
+- Probado con memoria simulada (firma, movimiento, pérdida y recuperación entre turnos), no con el juego real.
+- Los widgets de nombre/LV/HP/oro del menú en juego ahora dependen de la pantalla "en juego" (antes dependían de "stats encontradas") para que no queden flotando durante un combate.
 
-1. Instala el `.dsmod.zip` en Eden Duo como el de VA-11. Abre Undertale **con tu propia copia**.
-2. Entra a una partida (en el título aún no hay datos). En la pantalla inferior aparece arriba a la izquierda tu nombre/LV/HP/oro.
-3. Abre el menú de pausa (botón X en el juego) y baja y sube el cursor: debe aparecer el corazón en ITEM/STAT/CELL/MAP/SETTINGS.
-4. En el cuadro del mapa (vacío por ahora) hay una línea pequeña de diagnóstico (`ut_status`):
-   - `searching pass N cand M` : aún busca las variables en el heap (puede tardar unos segundos por pasada).
-   - `ok int<A> menu<B> bat<C> cur<D>` : las encontró. `int` es `global.interact`, `menu` es `global.menuno`,
-     `bat` es `global.inbattle`, `cur` es la fila del cursor.
+## Un error importante corregido en la v0.3
 
-## 3. Qué NO está verificado (no pude correr el emulador ni el juego)
+Las versiones anteriores **dejaban de buscar tus stats** si la primera pasada por la memoria fallaba (por ejemplo, al arrancar el juego, cuando las
+variables aún no existen). El temporizador de espera se reiniciaba cada vez que llegaba a cero y no volvía a empezar. Es muy probable que eso explique que
+"no funcionara" en tu Thor. Ahora reintenta cada ~2 segundos hasta encontrarlas. Hay una prueba automática específica para esto.
 
-- Lo verificado en PC contra tu `game.win` real: lectura de fuente/sprites, texto, sprites por LV, animación, páginas.
-  Corre con `native/undertale/tests/run_tests.sh <game.win>` (usa un SDK de prueba, no el real).
-- **Que el arreglo de globales esté donde se supone** (ver `ut_scan.h`). Si ves `searching…` para siempre en partida,
-  esa hipótesis es la que falla; y entonces no habrá corazón, stats ni personaje.
-- **`interact == 5` = menú abierto** y **`menuno == 2` = STAT** (0 principal, 1 ITEM, 2 STAT, 3 CELL: de memoria, sin confirmar).
-  La línea gris de abajo (`ut_status`) muestra `int`/`menu`/`cur`: dime qué números salen al abrir cada pantalla y lo ajusto.
-- El texto con la fuente del juego sí debería verse como el preview, pero no pude confirmar cómo lo pinta el host real.
+## 1. Compilar (GitHub Actions, como tu estructura que funciona)
 
-## Pendiente (no hecho en esta versión)
+Misma estructura que tu zip: `native/undertale/`, `packages/Undertale/` y `.github/workflows/build-undertale.yml`.
+1. Sustituye esos archivos en tu repo y haz commit.
+2. **Actions → Build Undertale companion → Run workflow**. Por defecto usa las cabeceras de Eden Duo **`v1.4.1`** (tu versión). Si esa etiqueta no existe con ese
+   nombre, el workflow usa la rama principal y lo anota en el resumen del trabajo. También puedes escribir otra rama o etiqueta al lanzarlo.
+3. Descarga el artefacto **undertale-dsmod** (`010080B00AD66000.dsmod.zip`) e instálalo en Eden Duo.
 
-- **ITEM y CELL** (inventario y celular con nombres): faltan los nombres de objetos/contactos. Las ids están en
-  `global.item[]` / `global.phone[]`, pero los nombres salen de scripts del juego y no los he podido extraer todavía.
-- **Cuadro de ubicación** (Ruins / Mouse Hole): vacío. `research/rooms.json` ya tiene la tabla; falta confirmar `global.currentroom`.
-- **Pantalla de cargar partida** (Frisk + stats + mapa guardado de fondo): no hay forma segura de detectarla aún, y dibujar
-  salas desde `game.win` es otro trabajo aparte. Hoy solo hay "título" (logo) y "partida cargada".
+## 2. Probar
+
+Abre Undertale con tu copia y mira el Thor en este orden:
+- **Antes de entrar a la partida**: en la pantalla de título con partida guardada debe aparecer la pantalla CONTINUAR con tu nombre, LV, tiempo y la sala.
+  Abajo hay una línea pequeña de diagnóstico (`continue screen: NOMBRE LV.. m:ss room N`, o `searching pass N cand M`).
+- **Ya en partida**: debe cambiar al menú de pausa. Con el menú abierto (X), mueve el cursor: el corazón sigue la fila y el cuadro izquierdo cambia.
+  El cuadro de arriba a la derecha es un panel de diagnóstico (MODULE ON, estado de la búsqueda, `game.win`, valores crudos del menú).
+- Si ves **MODULE OFF** en la pantalla NO FILE: Eden Duo no cargó el módulo (revisa que `eden_ref` corresponda a tu versión).
+
+## 3. Qué NO está verificado (no pude correr el emulador)
+
+- Que las **variables globales** (stats) y las del **menú de continuar** estén donde las deduje de `game.win` (arreglo de ranuras de 16 bytes indexado por id).
+  Están probadas contra tu `game.win` real y una memoria simulada, no contra el juego en ejecución.
+- Que `roome` sea el índice de sala del guardado, que `global.interact == 5` signifique menú abierto y que `menucoord[0]` se lea con el formato de arreglo probado.
+- El dibujo de la sala **sí** está comprobado: es idéntico píxel a píxel a una referencia independiente en 8 salas, y la vista se centra en el punto de guardado de cada sala.
+- Compilé contra un SDK de prueba, no contra el real; la compilación real la hace tu workflow.
 
 ## 4. Si algo falla, mándame
 
-La línea de `ut_status` (o una foto) en tres momentos: en el título, en el overworld y con el menú abierto,
-y las líneas `UT …` del log de Eden si puedes sacarlas. Con eso ajusto las constantes.
+Una foto de la línea de diagnóstico (o del panel de arriba a la derecha) en el título, justo después de cargar la partida, y con el menú abierto.
 
 ## Contenido
 
-- `native/undertale/` módulo C++ (`ut_gm.h` lee sprites y fuente de `game.win`, `ut_scan.h` encuentra las variables).
-- `native/undertale/tests/` pruebas opcionales en Linux (`run_tests.sh <ruta a game.win>`).
-- `packages/Undertale/` manifest y métricas de la fuente (`fnt_main.vafn`, solo rectángulos de glifos; el arte sale de tu `game.win`).
-- `research/` variables, tabla de salas (`rooms.json`), vista previa del diseño.
+- `native/undertale/` módulo C++: `ut_gm.h` (lee sprites, fuente y salas de `game.win`), `ut_scan.h` (encuentra las variables), `ut_rooms.h` (nombres de lugar del juego), `tests/` (pruebas opcionales en Linux).
+- `packages/Undertale/` manifest y métricas de la fuente (`fnt_main.vafn`).
+- `research/` variables, tabla de salas, vista previa.
