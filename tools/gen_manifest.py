@@ -54,10 +54,19 @@ label(100, 170, "LV", **SHOW);  dyn(300, 170, "ut_t_lv", 240, **SHOW)
 label(100, 250, "HP", **SHOW);  dyn(300, 250, "ut_t_hp", 280, **SHOW)
 label(100, 330, "$", **SHOW);   dyn(300, 330, "ut_t_gold", 240, **SHOW)
 
-# bottom-left: the character (LV 1-9 walking Frisk, 10-18 standing Frisk, 19-20 Chara) or, with STAT open, the numbers
+# top-right: where you are ("Ruins - Mouse Hole"), from the room index and the game's own room names
+dyn(700, 70, "ut_t_area", 480, 4, need_bind="ut_has_loc")
+dyn(690, 210, "ut_t_sub", 500, need_bind="ut_has_loc")
+
+# bottom-left: the character (LV 1-9 walking Frisk, 10-18 standing Frisk, 19-20 Chara) or, with the in-game menu
+# open, the page being shown: STAT (as the game draws it), ITEM or CELL
 W.append(dict(type="image", src_bind="ut_char_img", rect=[236, 645, 180, 270], need_bind="ut_panel_char"))
-for i in range(5):
-    dyn(100, 520 + 96 * i, f"ut_t_s{i}", 460, need_bind="ut_panel_stat")
+for key, x, y, w in [("p0", 84, 512, 500), ("p1", 84, 576, 500), ("p2", 84, 640, 500), ("p3", 84, 712, 270), ("p3r", 354, 712, 230),
+                     ("p4", 84, 776, 270), ("p4r", 354, 776, 230), ("p5", 84, 848, 500), ("p6", 84, 912, 500), ("p7", 84, 976, 500)]:
+    dyn(x, y, f"ut_t_{key}", w, 2, need_bind="ut_panel_stat")
+for k in range(8):
+    dyn(84, 520 + 64 * k, f"ut_t_i{k}", 500, 2, need_bind="ut_panel_item")
+    dyn(84, 520 + 64 * k, f"ut_t_c{k}", 500, 2, need_bind="ut_panel_cell")
 
 # bottom-right: menu entries and the heart cursor (one heart per row, shown by the module)
 for i, name in enumerate(["ITEM", "STAT", "CELL", "MAP", "SETTINGS"]):

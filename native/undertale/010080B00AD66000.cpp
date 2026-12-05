@@ -16,20 +16,15 @@
 //   ut_cur0..ut_cur4 1 on the row the heart is on while the menu is open (ITEM STAT CELL MAP SETTINGS)
 //   ut_area ut_sub the location boxes (empty until room detection is added)
 //   ut_status     one line of diagnostics to show on screen while testing
-//   ut_v_game / ut_v_title / ut_v_other   which screen to show: in game / CONTINUE screen / either (0 both = NO FILE)
-//   ut_t_name ut_t_lv ut_t_time ut_room ut_t_room   what the CONTINUE screen shows (name, LV, m:ss, room index and name)
-//   ut_love ut_is_frisk ut_is_chara ut_walk   LOVE of whichever screen is up, which character, walk frame 0..3
-//   ut_title_frisk ut_title_chara   the same two flags, true only on the CONTINUE screen
-//   EXPERIMENT (fight): ut_v_battle (ut_v_game is now "in game, not in a fight"), ut_box_serial, ut_soul_on,
-//   ut_soul_x/y (screen px of the soul's top-left), ut_b_turn ut_b_enemy ut_ehp ut_emaxhp ut_b_diag
 // Images:  module:ut:spr:<sprite>[:<frame>[:<scale>]]    module:ut:atlas:<font>[:<scale>]
-//          module:ut:room:<room index>[:<scale>]   (save-point window of a room, 310x270 x scale)
-//          module:ut:box:<serial>                  (EXPERIMENT: the fight box as a 1240x1080 overlay)
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
 #include <cstring>
 #include <exception>
-#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -38,17 +33,13 @@
 #include "core/mods/dsmod_module_extensions.h"
 #include "core/mods/modules/dsmod_module_sdk.h"
 
-// stb_image's implementation is compiled here, once: ut_gm.h includes stb_image.h after these defines.
-// (The explicit include that used to follow was removed in the community-tested overlay.)
+// stb_image implementation is enabled here; ut_gm.h includes stb_image.h.
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
-#define STBI_ASSERT(x) ((void)0) /* keeps build paths (/home/runner/...) out of the .so */
 
 #include "ut_gm.h"
-#include "ut_rooms.h"
 #include "ut_scan.h"
-#include "ut_soul.h"
 
 using namespace dsmod_sdk::int_types;
 
@@ -58,37 +49,39 @@ constexpr u64 kTitleId = 0x010080B00AD66000ULL;
 constexpr u64 kStrikesMax = 90;  // ~1.5 s of mismatches before the stats are considered lost
 constexpr u64 kRescanWait = 120; // ~2 s between full heap passes while nothing is found
 constexpr int kMenuInteract = 5; // hypothesis, see header
-// The 640x480 battle room is shown 2x, shifted so the fight box sits near the middle of the 1240x1080 screen.
-constexpr int kMapScale = 2, kMapOx = -20, kMapOy = -90;
-constexpr int kScreenW = 1240, kScreenH = 1080;
+constexpr int kMenunoItem = 1, kMenunoStat = 2, kMenunoCell = 3; // hypothesis: menuno 0 main, 1 ITEM, 2 STAT, 3 CELL
+
+// ---- what the bottom screen shows (pure functions, checked by tests/ut_test.cpp) ----------------------------
+// Text is drawn by the module into fixed-size images (see ut_gm.h TextImage), so the manifest rect of each text
+// field is its canvas and nothing is ever stretched or left to the host's font.
+std::string HexOf(const std::string& t) {
+    static const char* d = "0123456789ABCDEF";
+    std::string o;
+    for (unsigned char c : t) o += d[c >> 4], o += d[c & 15];
+    return o;
+}
+std::string TextKey(int scale, int w, int h, const std::string& text) {
+    return "module:ut:text:fnt_main:" + std::to_string(scale) + ":" + std::to_string(w) + "x" + std::to_string(h) + ":" + HexOf(text);
+}
+// Who walks on the lower screen: LV 1-9 Frisk walking, LV 10-18 Frisk standing, LV 19-20 Chara.
+// (The request names LV 10 twice; LV 10 is taken as the start of "standing".) The canvas is 180x270 = 20x30 at x9.
+constexpr int kCharW = 180, kCharH = 270, kCharScale = 9, kWalkTicks = 10;
+std::string CharKey(int lv, u64 ticks) {
+    const char* spr = lv >= 19 ? "spr_charad" : "spr_maincharad";
+    const u64 frame = lv >= 1 && lv <= 9 ? (ticks / kWalkTicks) % 4 : 0;
+    return std::string("module:ut:spr:") + spr + ":" + std::to_string(frame) + ":" + std::to_string(kCharScale) + ":" +
+           std::to_string(kCharW) + "x" + std::to_string(kCharH);
+}
+// Experience still missing for the next LV (0 at LV 20).
+long NextXp(int lv, long xp) {
+    return lv >= 20 ? 0 : std::max(0L, long(ut::XpFloor(lv + 1)) - xp);
+}
 
 struct Module {
     EdenDsmodHostApi host{};
     ut::Finder finder;
     ut::GameWin gm;
     std::mutex gm_mutex;
-    mutable std::mutex diag_mutex; // guards the two strings below (copied in microseconds)
-    std::string game_diag = "game.win: not tried";
-    std::string image_diag = "none requested";
-    std::atomic<bool> game_ok{false};
-    u64 game_tries = 0;
-    double next_xp = 0;
-    // EXPERIMENT: fight box + soul
-    ut::Battle battle;
-    bool in_battle = false;
-    bool enemy_turn = false;
-    ut::SoulTracker soul;
-    int box_serial = 0;
-    ut::SoulBox box_now;      // guarded by diag_mutex (the image hook reads it from another thread)
-    bool box_valid = false;   // guarded by diag_mutex
-    std::string battle_diag = "no battle";
-    // CONTINUE screen (title) block and the view the companion should show
-    bool title_has = false;
-    ut::Title title;
-    u64 tstrikes = 0;
-    int view = 0; // 0 no file / idle, 1 continue screen, 2 in game
-    double love = 0;
-    int walk = 0;
 
     u64 ticks = 0, wait = 0, strikes = 0;
     bool has = false;
@@ -98,6 +91,15 @@ struct Module {
     std::string arr_raw;
     int last_menu_open = -1;
     std::string status = "starting";
+    double weapon = 0, armor = 0, wstrength = 0, adef = 0, room_id = -1;
+    int items[8] = {}, phones[8] = {};
+    std::map<std::string, std::string> text; // the game's own text (item/phone/room names, menu layouts)
+    std::vector<std::string> rooms;
+    int text_state = 0;                      // 0 not yet, 1 loaded, 2 gave up
+    u64 text_next = 0;
+    int text_tries = 0;
+    std::map<std::string, std::string> pub;  // image keys published every sample; rebuilt when an input changes
+    std::string last_sig, loc_area, loc_sub;
 
     const u8* Peek(u64 a, size_t n) const {
         return host.get_read_pointer ? host.get_read_pointer(host.userdata, a, n) : nullptr;
@@ -112,120 +114,118 @@ struct Module {
         return [this](u64 a, size_t n) { return Peek(a, n); };
     }
 
-    void SetGameDiag(const std::string& s) {
-        std::scoped_lock lock{diag_mutex};
-        game_diag = s;
+    std::string Text(const std::string& key, const char* def) const {
+        const auto it = text.find(key);
+        return it == text.end() || it->second.empty() ? def : it->second;
     }
+    // "\\[1]" "\\[2]" = arguments, "\\[C]" = character name, "\\[G]" = gold (the game's own placeholders)
+    std::string Fmt(std::string f, const std::string& a1 = "", const std::string& a2 = "") const {
+        const auto sub = [&](const char* tag, const std::string& v) {
+            for (size_t at; (at = f.find(tag)) != std::string::npos;) f.replace(at, std::strlen(tag), v);
+        };
+        sub("\\[1]", a1);
+        sub("\\[2]", a2);
+        sub("\\[C]", name);
+        sub("\\[G]", std::to_string(int(stats.gold)));
+        return f;
+    }
+    std::string ItemName(int id) const { return id > 0 ? Text("item_name_" + std::to_string(id), "?") : std::string(); }
 
-    // Opens game.win now and then (not every tick) so the diagnostics show whether the romfs is readable,
-    // before any image is requested. Runs on the tick thread; the open itself is a few MB of reads.
-    void TryOpenGame() {
-        if (game_ok.load() || (ticks != 5 && ticks % 600 != 0)) return;
+    void LoadTextOnce() {
+        if (text_state != 0 || ticks < text_next) return;
         std::scoped_lock lock{gm_mutex};
-        ++game_tries;
-        if (OpenGame(nullptr)) {
-            game_ok = true;
-            SetGameDiag("game.win ok " + std::to_string(gm.Sprites().size()) + " sprites");
+        bool ok = OpenGame(nullptr);
+        if (ok) ok = gm.LoadGameText({"stat_menu_", "item_name_", "phonename_", "roomname_"}, text) && gm.LoadRoomNames(rooms);
+        if (ok) {
+            text_state = 1;
+            Log("game text: " + std::to_string(text.size()) + " entries, " + std::to_string(rooms.size()) + " rooms");
+        } else if (++text_tries >= 5) {
+            text_state = 2;
+            Log("game text: gave up");
         } else {
-            SetGameDiag("game.win FAIL: " + (gm.Error().empty() ? std::string("no romfs / bad size") : gm.Error()) +
-                        " (try " + std::to_string(game_tries) + ")");
+            text_next = ticks + 300;
         }
+    }
+    // Largest glyph scale <= `want` at which `t` fits `width` px (needs game.win open; else `want`).
+    int Fit(int want, int width, const std::string& t) {
+        std::scoped_lock lock{gm_mutex};
+        int sc = want;
+        if (gm.Ready())
+            while (sc > 1 && gm.TextWidth("fnt_main", sc, t) > width) --sc;
+        return sc;
+    }
+    void Put(const char* k, int want, int w, const std::string& t) {
+        pub[k] = t.empty() ? std::string() : TextKey(Fit(want, w, t), w, want * 32, t);
+    }
+    // Recomputes the text images when (and only when) one of their inputs changed.
+    void Rebuild() {
+        std::string sig = name + "|" + std::to_string(text_state);
+        for (double v : {stats.lv, stats.hp, stats.maxhp, stats.xp, stats.gold, stats.at, stats.df, weapon, armor, wstrength, adef, room_id})
+            sig += "," + std::to_string(long(v));
+        for (int k = 0; k < 8; ++k) sig += "," + std::to_string(items[k]) + "/" + std::to_string(phones[k]);
+        if (sig == last_sig) return;
+        last_sig = sig;
+        const std::string lv = std::to_string(int(stats.lv));
+        Put("ut_t_name", 4, 440, name);
+        Put("ut_t_lv", 3, 240, lv);
+        Put("ut_t_hp", 3, 280, std::to_string(int(stats.hp)) + "/" + std::to_string(int(stats.maxhp)));
+        Put("ut_t_gold", 3, 240, std::to_string(int(stats.gold)));
+        // STAT page, as the game draws it (formats come from the game's text table)
+        const auto n = [](double v) { return std::to_string(long(v)); };
+        Put("ut_t_p0", 2, 500, Fmt(Text("stat_menu_name", "\"\\[C]\"")));
+        Put("ut_t_p1", 2, 500, Fmt(Text("stat_menu_lv", "LV  \\[1]"), lv));
+        Put("ut_t_p2", 2, 500, Fmt(Text("stat_menu_hp", "HP  \\[1] / \\[2]"), n(stats.hp), n(stats.maxhp)));
+        Put("ut_t_p3", 2, 270, Fmt(Text("stat_menu_at", "AT  \\[1] (\\[2])"), n(stats.at), n(wstrength)));
+        Put("ut_t_p3r", 2, 230, Fmt(Text("stat_menu_exp", "EXP: \\[1]"), n(stats.xp)));
+        Put("ut_t_p4", 2, 270, Fmt(Text("stat_menu_df", "DF  \\[1] (\\[2])"), n(stats.df), n(adef)));
+        Put("ut_t_p4r", 2, 230, Fmt(Text("stat_menu_next", "NEXT: \\[1]"), std::to_string(NextXp(int(stats.lv), long(stats.xp)))));
+        Put("ut_t_p5", 2, 500, Fmt(Text("stat_menu_weapon", "WEAPON: \\[1]"), ItemName(int(weapon))));
+        Put("ut_t_p6", 2, 500, Fmt(Text("stat_menu_armor", "ARMOR: \\[1]"), ItemName(int(armor))));
+        Put("ut_t_p7", 2, 500, Fmt(Text("stat_menu_gold", "GOLD: \\[G]")));
+        // ITEM and CELL lists (ids from global.item[] / global.phone[], names from the game's table)
+        for (int k = 0; k < 8; ++k) {
+            const std::string ik = "ut_t_i" + std::to_string(k), ck = "ut_t_c" + std::to_string(k);
+            Put(ik.c_str(), 2, 500, items[k] > 0 ? "* " + ItemName(items[k]) : std::string());
+            Put(ck.c_str(), 2, 500, phones[k] > 0 ? "* " + Text("phonename_" + std::to_string(phones[k]), "?") : std::string());
+        }
+        // where you are: "Ruins - Mouse Hole" -> area "Ruins", place "Mouse Hole" (room_<x> -> roomname_<x>)
+        loc_area.clear();
+        loc_sub.clear();
+        const long r = long(room_id);
+        if (r >= 0 && size_t(r) < rooms.size() && rooms[size_t(r)].rfind("room_", 0) == 0) {
+            const std::string full = Text("roomname_" + rooms[size_t(r)].substr(5), "");
+            const size_t dash = full.find(" - ");
+            loc_area = dash == std::string::npos ? full : full.substr(0, dash);
+            loc_sub = dash == std::string::npos ? std::string() : full.substr(dash + 3);
+        }
+        Put("ut_t_area", 4, 480, loc_area.empty() ? std::string() : "* " + loc_area);
+        Put("ut_t_sub", 3, 500, loc_sub.empty() ? std::string() : "- " + loc_sub);
     }
 
     void Tick() {
         ++ticks;
-        TryOpenGame();
-        TickState(Reader());
-        UpdateView();
-    }
-
-    void TickBattle(const ut::PeekFn& peek) {
-        in_battle = int(inbattle) == 1;
-        if (!in_battle) {
-            if (soul.Candidates() || soul.Have() || soul.Addr()) soul.Reset();
-            enemy_turn = false;
-            battle_diag = "no battle";
-            return;
-        }
-        ut::ReadBattle(peek, finder.Base(), battle);
-        enemy_turn = int(battle.mnfight) == 2;
-        if (battle.box_ok) {
-            ut::SoulBox b{battle.left, battle.right, battle.up, battle.down};
-            std::scoped_lock lock{diag_mutex};
-            if (!box_valid || b.l != box_now.l || b.r != box_now.r || b.u != box_now.u || b.d != box_now.d) {
-                box_now = b;
-                box_valid = true;
-                ++box_serial;
-                Log("fight box L" + std::to_string(int(b.l)) + " R" + std::to_string(int(b.r)) + " U" + std::to_string(int(b.u)) +
-                    " D" + std::to_string(int(b.d)) + " idealborder_hdr=" + battle.raw);
-            }
-        }
-        if (battle.box_ok) {
-            const u64 hb = host.get_heap_begin ? host.get_heap_begin(host.userdata) : 0;
-            const u64 he = host.get_heap_end ? host.get_heap_end(host.userdata) : 0;
-            soul.Step(peek, ut::SoulBox{battle.left, battle.right, battle.up, battle.down}, enemy_turn, hb, he);
-        }
-        char b[200];
-        std::snprintf(b, sizeof b, "box %d %d %d %d | turn %d timer %d | soul %s", int(battle.left), int(battle.right), int(battle.up),
-                      int(battle.down), int(battle.mnfight), int(battle.turntimer), soul.State().c_str());
-        battle_diag = b;
-    }
-
-    void TrackTitle(const ut::PeekFn& peek) {
-        if (!finder.TitleFound()) {
-            title_has = false;
-            return;
-        }
-        ut::Title t;
-        if (ut::ValidateTitle(peek, finder.TitleBase(), &t)) {
-            tstrikes = 0;
-            if (!title_has) Log("continue screen found at " + Hex(finder.TitleBase()) + " name=" + t.name + " love=" + std::to_string(int(t.love)) + " room=" + std::to_string(int(t.roome)));
-            title = t;
-            title_has = true;
-        } else if (++tstrikes >= kStrikesMax) {
-            Log("continue screen lost");
-            finder.DropTitle();
-            title_has = false;
-        }
-    }
-
-    void UpdateView() {
-        view = has ? 2 : (title_has ? 1 : 0);
-        love = view == 2 ? stats.lv : view == 1 ? title.love : 0;
-        // Frisk walks while LOVE < 10, stands still from LOVE 10, and is Chara from LOVE 19
-        walk = (view == 0 || love >= 10) ? 0 : int((ticks / 10) % 4);
-    }
-
-    void TickState(const ut::PeekFn& peek) {
+        const ut::PeekFn peek = Reader();
         if (!finder.Found()) {
             has = false;
-            const bool was_scanning = finder.Scanning();
-            if (!was_scanning) {
+            if (!finder.Scanning()) {
                 if (wait > 0) {
-                    --wait; // cooling down between passes; the next tick after 0 starts a pass
+                    --wait;
                 } else {
                     const u64 hb = host.get_heap_begin ? host.get_heap_begin(host.userdata) : 0;
                     const u64 he = host.get_heap_end ? host.get_heap_end(host.userdata) : 0;
                     finder.Start(hb, he);
-                    if (!finder.Scanning()) wait = kRescanWait; // no heap range yet
+                    if (!finder.Scanning()) wait = kRescanWait;
                 }
             } else if (finder.Step(peek)) {
                 strikes = 0;
                 Log("stats found at " + Hex(finder.Base()));
             }
-            // A pass that ended without finding the stats waits, then tries again (a game that is still on
-            // its title screen has no stats yet, and they appear later).
-            if (was_scanning && !finder.Scanning() && !finder.Found()) wait = kRescanWait;
-            TrackTitle(peek);
-            char b[120];
-            if (title_has)
-                std::snprintf(b, sizeof b, "continue screen: %s LV%d %d:%02d room %d", title.name.c_str(), int(title.love), int(title.minutes), int(title.seconds), int(title.roome));
-            else
-                std::snprintf(b, sizeof b, "searching pass %d cand %llu", finder.Passes(), (unsigned long long)finder.Candidates());
+            if (!finder.Found() && !finder.Scanning() && wait == 0) wait = kRescanWait;
+            char b[96];
+            std::snprintf(b, sizeof b, "searching pass %d cand %llu", finder.Passes(), (unsigned long long)finder.Candidates());
             status = b;
             return;
         }
-        title_has = false; // in game: the continue screen is gone
         ut::Stats s;
         if (!ut::Validate(peek, finder.Base(), &s)) {
             if (++strikes >= kStrikesMax) {
@@ -240,8 +240,6 @@ struct Module {
         strikes = 0;
         has = true;
         stats = s;
-        const int lvi = int(s.lv);
-        next_xp = lvi < 20 ? ut::XpFloor(lvi + 1) - s.xp : 0;
         name = ut::ReadText(peek, finder.Base(), ut::var::kCharname);
         auto real = [&](int id, double& out) {
             double d;
@@ -250,11 +248,22 @@ struct Module {
         real(ut::var::kInteract, interact);
         real(ut::var::kMenuno, menuno);
         real(ut::var::kInbattle, inbattle);
+        real(ut::var::kWeapon, weapon);
+        real(ut::var::kArmor, armor);
+        real(ut::var::kWStrength, wstrength);
+        real(ut::var::kADef, adef);
+        real(ut::var::kCurrentRoom, room_id);
+        for (int k = 0; k < 8; ++k) {
+            double d = 0;
+            items[k] = ut::ReadArrayReal(peek, finder.Base(), ut::var::kItem, k, d, nullptr, 999) ? int(d) : 0;
+            phones[k] = ut::ReadArrayReal(peek, finder.Base(), ut::var::kPhone, k, d, nullptr, 999) ? int(d) : 0;
+        }
+        LoadTextOnce();
+        Rebuild();
         double c = 0;
         std::string raw;
         cursor = ut::ReadArrayReal(peek, finder.Base(), ut::var::kMenucoord, 0, c, &raw) ? c : 0;
         arr_raw = raw;
-        TickBattle(peek);
         const int open = int(interact) == kMenuInteract ? 1 : 0;
         if (open != last_menu_open) {
             last_menu_open = open;
@@ -294,87 +303,31 @@ struct Module {
             std::snprintf(k, sizeof k, "ut_cur%d", r);
             i(k, has && int(interact) == kMenuInteract && int(cursor) == r ? 1 : 0);
         }
+        {   // everything the lower screen draws as text is an image key made in Rebuild(); empty without game state
+            for (const auto& kv : pub) h->publish_text(h->userdata, kv.first.c_str(), has ? kv.second.c_str() : "");
+            h->publish_text(h->userdata, "ut_char_img", has ? CharKey(int(stats.lv), ticks).c_str() : "");
+            const bool open = has && int(interact) == kMenuInteract;
+            i("ut_panel_item", open && int(menuno) == kMenunoItem ? 1 : 0);
+            i("ut_panel_stat", open && int(menuno) == kMenunoStat ? 1 : 0);
+            i("ut_panel_cell", open && int(menuno) == kMenunoCell ? 1 : 0);
+            i("ut_panel_char", has && !(open && int(menuno) >= kMenunoItem && int(menuno) <= kMenunoCell) ? 1 : 0);
+            i("ut_has_loc", has && !loc_area.empty() ? 1 : 0);
+            std::string st = status + (text_state == 1 ? " T" : text_state == 2 ? " T?" : "") + " R" + std::to_string(int(room_id));
+            for (char& c : st) c = char(std::toupper(static_cast<unsigned char>(c)));
+            h->publish_text(h->userdata, "ut_t_status", TextKey(1, 560, 32, st).c_str());
+        }
         h->publish_text(h->userdata, "ut_name", has ? name.c_str() : "");
-        h->publish_text(h->userdata, "ut_area", "");
-        h->publish_text(h->userdata, "ut_sub", "");
+        h->publish_text(h->userdata, "ut_area", has ? loc_area.c_str() : "");
+        h->publish_text(h->userdata, "ut_sub", has ? loc_sub.c_str() : "");
         h->publish_text(h->userdata, "ut_status", status.c_str());
-        i("ut_alive", 1);
-        i("ut_v_game", view == 2 && !in_battle ? 1 : 0);
-        i("ut_v_battle", view == 2 && in_battle ? 1 : 0);
-        i("ut_box_serial", box_serial);
-        i("ut_soul_on", view == 2 && in_battle && enemy_turn && soul.Have() ? 1 : 0);
-        i("ut_soul_x", soul.Have() ? s64(std::lround(kMapOx + kMapScale * soul.X())) : 0);
-        i("ut_soul_y", soul.Have() ? s64(std::lround(kMapOy + kMapScale * soul.Y())) : 0);
-        i("ut_ehp", s64(battle.ehp));
-        i("ut_emaxhp", s64(battle.emaxhp));
-        h->publish_text(h->userdata, "ut_b_enemy", in_battle ? battle.enemy.c_str() : "");
-        h->publish_text(h->userdata, "ut_b_turn", !in_battle ? "" : enemy_turn ? "ENEMY TURN" : int(battle.mnfight) == 0 ? "YOUR TURN" : "...");
-        h->publish_text(h->userdata, "ut_b_diag", battle_diag.c_str());
-        i("ut_v_title", view == 1 ? 1 : 0);
-        i("ut_v_other", view != 0 ? 1 : 0);
-        i("ut_love", s64(love));
-        i("ut_is_chara", view != 0 && love >= 19 ? 1 : 0);
-        i("ut_is_frisk", view != 0 && love < 19 ? 1 : 0);
-        i("ut_walk", walk);
-        i("ut_title_frisk", view == 1 && love < 19 ? 1 : 0);
-        i("ut_title_chara", view == 1 && love >= 19 ? 1 : 0);
-        i("ut_t_lv", title_has ? s64(title.love) : 0);
-        i("ut_room", title_has ? s64(title.roome) : 0);
-        {
-            char tm[24] = "";
-            if (title_has) std::snprintf(tm, sizeof tm, "%d:%02d", int(title.minutes), int(title.seconds));
-            h->publish_text(h->userdata, "ut_t_time", tm);
-        }
-        h->publish_text(h->userdata, "ut_t_name", title_has ? title.name.c_str() : "");
-        h->publish_text(h->userdata, "ut_t_room", title_has ? ut::RoomText(int(title.roome)) : "");
-        i("ut_gm_ok", game_ok.load() ? 1 : 0);
-        i("ut_next", has ? s64(next_xp) : 0);
-        std::string gd, id;
-        {
-            std::scoped_lock lock{diag_mutex};
-            gd = game_diag;
-            id = image_diag;
-        }
-        h->publish_text(h->userdata, "ut_diag_game", gd.c_str());
-        h->publish_text(h->userdata, "ut_diag_img", id.c_str());
-        char m[96];
-        std::snprintf(m, sizeof m, "int %d menu %d battle %d row %d", int(interact), int(menuno), int(inbattle), int(cursor));
-        h->publish_text(h->userdata, "ut_diag_menu", m);
-    }
-
-    static void RenderBox(const ut::SoulBox& b, int& w, int& h, std::vector<u8>& px) {
-        w = kScreenW;
-        h = kScreenH;
-        px.assign(size_t(w) * size_t(h) * 4, 0);
-        const int x0 = kMapOx + kMapScale * int(b.l), x1 = kMapOx + kMapScale * int(b.r);
-        const int y0 = kMapOy + kMapScale * int(b.u), y1 = kMapOy + kMapScale * int(b.d);
-        const int fr = 10; // the white frame sits just outside the box edges
-        for (int y = std::max(0, y0 - fr); y < std::min(h, y1 + fr); ++y)
-            for (int x = std::max(0, x0 - fr); x < std::min(w, x1 + fr); ++x) {
-                u8* d = &px[(size_t(y) * size_t(w) + size_t(x)) * 4];
-                const bool inside = x >= x0 && x < x1 && y >= y0 && y < y1;
-                d[0] = d[1] = d[2] = inside ? 0 : 255;
-                d[3] = 255;
-            }
-    }
-
-    void SetImageDiag(const std::string& s) {
-        std::scoped_lock lock{diag_mutex};
-        image_diag = s;
     }
 
     bool OpenGame(const EdenDsmodHostApi* h) {
         if (gm.Ready()) return true;
         const EdenDsmodHostApi& hh = h ? *h : host;
-        if (!hh.read_romfs) {
-            gm.NoteError("host has no read_romfs");
-            return false;
-        }
+        if (!hh.read_romfs) return false;
         const size_t total = hh.read_romfs(hh.userdata, "game.win", 0, nullptr, 0);
-        if (total < 64) {
-            gm.NoteError("romfs game.win size=" + std::to_string(total));
-            return false;
-        }
+        if (total < 64) return false;
         const EdenDsmodHostApi copy = hh;
         return gm.Open(
             [copy](u64 off, void* dst, size_t n) { return copy.read_romfs(copy.userdata, "game.win", off, dst, n); }, total);
@@ -394,52 +347,35 @@ struct Module {
             at = c + 1;
         }
         if (parts.size() < 2) return false;
-        const std::string what = parts[0] + ":" + parts[1];
         const auto num = [&](size_t i, long dflt) { return parts.size() > i ? std::strtol(parts[i].c_str(), nullptr, 10) : dflt; };
         std::scoped_lock lock{gm_mutex};
-        if (!OpenGame(h)) {
-            SetImageDiag("img " + what + " FAIL: game.win " + (gm.Error().empty() ? std::string("unreadable") : gm.Error()));
-            return false;
-        }
-        game_ok = true;
+        if (!OpenGame(h)) return false;
         int w = 0, ht = 0;
         std::vector<u8> px;
         if (parts[0] == "spr") {
-            if (!gm.SpriteFrame(parts[1], size_t(std::max(0L, num(2, 0))), int(std::max(1L, num(3, 1))), w, ht, px)) {
-                SetImageDiag("img " + what + " FAIL: sprite/frame not found or decode failed");
+            int cw = 0, ch = 0;
+            if (parts.size() > 4 && std::sscanf(parts[4].c_str(), "%dx%d", &cw, &ch) == 2) { // fixed canvas, bottom-centre
+                if (!gm.SpriteOnCanvas(parts[1], size_t(std::max(0L, num(2, 0))), int(std::max(1L, num(3, 1))), cw, ch, px)) return false;
+                w = cw, ht = ch;
+            } else if (!gm.SpriteFrame(parts[1], size_t(std::max(0L, num(2, 0))), int(std::max(1L, num(3, 1))), w, ht, px)) {
                 return false;
             }
-        } else if (parts[0] == "box") {
-            // the fight box as a full-screen overlay (transparent outside it); the serial in the key only
-            // makes the host fetch a fresh picture when the box changes
-            ut::SoulBox b;
-            bool ok;
-            {
-                std::scoped_lock dl{diag_mutex};
-                b = box_now;
-                ok = box_valid;
+        } else if (parts[0] == "text") { // text:<font>:<scale>:<W>x<H>:<hex of the ASCII text>
+            int cw = 0, ch = 0;
+            if (parts.size() != 5 || std::sscanf(parts[3].c_str(), "%dx%d", &cw, &ch) != 2) return false;
+            std::string text;
+            for (size_t i = 0; i + 1 < parts[4].size(); i += 2) {
+                char b[3] = {parts[4][i], parts[4][i + 1], 0};
+                text += char(std::strtol(b, nullptr, 16));
             }
-            if (!ok) {
-                SetImageDiag("img box FAIL: no fight box yet");
-                return false;
-            }
-            RenderBox(b, w, ht, px);
-        } else if (parts[0] == "room") {
-            // the save-point window of a room, 310x270 (x scale = the whole 1240x1080 screen at 4)
-            if (!gm.RoomView(int(num(1, 0)), 310, 270, int(std::max(1L, num(2, 4))), w, ht, px)) {
-                SetImageDiag("img " + what + " FAIL: room not drawable");
-                return false;
-            }
+            if (!gm.TextImage(parts[1], int(std::max(1L, num(2, 1))), cw, ch, text, px)) return false;
+            w = cw, ht = ch;
         } else if (parts[0] == "atlas") {
-            if (!gm.FontAtlas(parts[1], int(std::max(1L, num(2, 1))), w, ht, px)) {
-                SetImageDiag("img " + what + " FAIL: font/atlas not found or decode failed");
-                return false;
-            }
+            if (!gm.FontAtlas(parts[1], int(std::max(1L, num(2, 1))), w, ht, px)) return false;
         } else {
             return false;
         }
         sink(receiver, u32(w), u32(ht), px.data(), px.size());
-        SetImageDiag("img " + what + " ok " + std::to_string(w) + "x" + std::to_string(ht));
         return true;
     }
 };

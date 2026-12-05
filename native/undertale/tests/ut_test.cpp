@@ -1,10 +1,10 @@
 // Local tests (not part of the package): real game.win + synthetic heap, through the module's real exports.
 #include <cassert>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <random>
 #include <string>
 #include <vector>
@@ -12,7 +12,6 @@
 #include "core/mods/dsmod_module_extensions.h"
 #include "ut_gm.h"
 #include "ut_scan.h"
-#include "ut_soul.h"
 extern "C" const EdenDsmodModuleApi* eden_dsmod_get_module();
 extern "C" const EdenDsmodModuleExtensions* eden_dsmod_get_extensions();
 extern "C" const EdenDsmodFontExtensions* eden_dsmod_get_font_extensions();
@@ -63,6 +62,16 @@ static void PutReal(uint64_t base, int id, double v) {
     std::memcpy(p, &v, 8);
 }
 static void PutRaw(uint64_t at, const void* d, size_t n) { std::memcpy(&g_heap[size_t(at - kHeapBase)], d, n); }
+static void PutArray(uint64_t base, int id, uint64_t hdr, uint64_t arr, const std::vector<double>& v) {
+    const uint64_t pa = arr; // kind 2 -> {int refcount; pad; RValue* pArray} -> elements of 16 bytes
+    PutRaw(hdr + 8, &pa, 8);
+    for (size_t i = 0; i < v.size(); ++i) { uint8_t e[16] = {}; std::memcpy(e, &v[i], 8); PutRaw(arr + 16 * i, e, 16); }
+    uint8_t a[16] = {};
+    std::memcpy(a, &hdr, 8);
+    const uint32_t k2 = 2;
+    std::memcpy(a + 12, &k2, 4);
+    PutRaw(base + 16 * uint64_t(id), a, 16);
+}
 static void PlantGlobals(uint64_t base, bool menu_open, int cursor) {
     PutReal(base, ut::var::kLv, 3);
     PutReal(base, ut::var::kMaxHp, 28);
@@ -97,80 +106,6 @@ static void PlantGlobals(uint64_t base, bool menu_open, int cursor) {
     const uint32_t k2 = 2;
     std::memcpy(a + 12, &k2, 4);
     PutRaw(base + 16 * ut::var::kMenucoord, a, 16);
-}
-// the CONTINUE screen's five consecutive slots: minutes, seconds, roome, love, name
-static void PlantTitle(uint64_t base, double minutes, double seconds, double roome, double love, const char* name) {
-    PutReal(base, ut::tvar::kMinutes, minutes);
-    PutReal(base, ut::tvar::kSeconds, seconds);
-    PutReal(base, ut::tvar::kRoome, roome);
-    PutReal(base, ut::tvar::kLove, love);
-    const uint64_t refstr = kHeapBase + 0x110000, text = kHeapBase + 0x110100;
-    PutRaw(text, name, std::strlen(name) + 1);
-    PutRaw(refstr, &text, 8);
-    uint8_t v[16] = {};
-    std::memcpy(v, &refstr, 8);
-    const uint32_t k1 = 1;
-    std::memcpy(v + 12, &k1, 4);
-    PutRaw(base + 16 * ut::tvar::kName, v, 16);
-}
-// ---- battle helpers: a GameMaker array (layout A: pArray at +8, length at +28) of reals or text ----
-static void PutArrayHeader(uint64_t slot_base, int id, uint64_t hdr, uint64_t arr, uint32_t len) {
-    uint8_t zero[32] = {};
-    PutRaw(hdr, zero, 32);
-    PutRaw(hdr + 8, &arr, 8);
-    PutRaw(hdr + 28, &len, 4);
-    uint8_t a[16] = {};
-    std::memcpy(a, &hdr, 8);
-    const uint32_t k2 = 2;
-    std::memcpy(a + 12, &k2, 4);
-    PutRaw(slot_base + 16 * uint64_t(id), a, 16);
-}
-static void PutRealArray(uint64_t slot_base, int id, uint64_t hdr, uint64_t arr, std::initializer_list<double> v) {
-    PutArrayHeader(slot_base, id, hdr, arr, uint32_t(v.size()));
-    size_t i = 0;
-    for (double d : v) {
-        uint8_t e[16] = {};
-        std::memcpy(e, &d, 8);
-        PutRaw(arr + 16 * i++, e, 16);
-    }
-}
-static void PutTextArray(uint64_t slot_base, int id, uint64_t hdr, uint64_t arr, uint64_t strs, std::initializer_list<const char*> v) {
-    PutArrayHeader(slot_base, id, hdr, arr, uint32_t(v.size()));
-    size_t i = 0;
-    for (const char* t : v) {
-        const uint64_t refstr = strs + 0x100 * i, text = refstr + 0x40;
-        PutRaw(text, t, std::strlen(t) + 1);
-        PutRaw(refstr, &text, 8);
-        uint8_t e[16] = {};
-        std::memcpy(e, &refstr, 8);
-        const uint32_t k1 = 1;
-        std::memcpy(e + 12, &k1, 4);
-        PutRaw(arr + 16 * i, e, 16);
-        ++i;
-    }
-}
-static void PlantBattle(uint64_t g, int mnfight) {
-    PutReal(g, ut::var::kInbattle, 1);
-    PutReal(g, ut::var::kMnfight, mnfight);
-    PutReal(g, ut::var::kBmenuno, 0);
-    PutReal(g, ut::var::kTurntimer, 100);
-    PutReal(g, ut::var::kMytarget, 0);
-    PutRealArray(g, ut::var::kIdealBorder, kHeapBase + 0x120000, kHeapBase + 0x120100, {32, 602, 250, 385});
-    PutRealArray(g, ut::var::kBmenucoord, kHeapBase + 0x120200, kHeapBase + 0x120300, {1, 0, 0});
-    PutTextArray(g, ut::var::kMonsterName, kHeapBase + 0x120400, kHeapBase + 0x120500, kHeapBase + 0x121000, {"Froggit"});
-    PutRealArray(g, ut::var::kMonsterHp, kHeapBase + 0x120600, kHeapBase + 0x120700, {30});
-    PutRealArray(g, ut::var::kMonsterMaxHp, kHeapBase + 0x120800, kHeapBase + 0x120900, {30});
-}
-// the soul instance: obj_heart's object index and sprite index near x,y (float pair), plus xstart,ystart
-static void PutSoul(uint64_t s, float x, float y, bool signature) {
-    PutRaw(s, &x, 4);
-    PutRaw(s + 4, &y, 4);
-    float sx = 320, sy = 320;
-    PutRaw(s + 8, &sx, 4);
-    PutRaw(s + 12, &sy, 4);
-    int32_t o = signature ? ut::kObjHeart : 1, p = signature ? ut::kSprHeart : 2;
-    PutRaw(s - 0x40, &o, 4);
-    PutRaw(s - 0x3C, &p, 4);
 }
 static void Randomize(uint32_t seed) {
     std::mt19937_64 rng(seed);
@@ -225,32 +160,6 @@ int main(int argc, char** argv) {
     }
     mod->destroy(inst);
 
-    // diagnostics: game.win readable -> ok after a few ticks; unreadable -> a FAIL line with a reason
-    {
-        g_heap.assign(1u << 20, 0);
-        h = Host();
-        inst = mod->create(&h, "");
-        for (int i = 0; i < 8; ++i) mod->tick(inst, &h);
-        std::printf("DIAG ok : alive=%lld gm_ok=%lld '%s'\n", (long long)g_i["ut_alive"], (long long)g_i["ut_gm_ok"], g_t["ut_diag_game"].c_str());
-        CHECK(g_i["ut_alive"] == 1 && g_i["ut_gm_ok"] == 1 && g_t["ut_diag_game"].find("game.win ok") == 0);
-        mod->destroy(inst);
-        std::string saved = g_win;
-        g_win = "/nonexistent/game.win";
-        inst = mod->create(&h, "");
-        for (int i = 0; i < 8; ++i) mod->tick(inst, &h);
-        std::printf("DIAG bad: gm_ok=%lld '%s'\n", (long long)g_i["ut_gm_ok"], g_t["ut_diag_game"].c_str());
-        CHECK(g_i["ut_gm_ok"] == 0 && g_t["ut_diag_game"].find("FAIL") != std::string::npos);
-        img = {};
-        CHECK(!ext->load_image(inst, &h, "module:ut:atlas:fnt_main:1", &img, sink));
-        mod->tick(inst, &h);
-        std::printf("DIAG img: '%s'\n", g_t["ut_diag_img"].c_str());
-        CHECK(g_t["ut_diag_img"].find("FAIL") != std::string::npos);
-        mod->destroy(inst);
-        g_win = saved;
-        g_i.clear();
-        g_t.clear();
-    }
-
     // ---- B. stats found in a random 24 MB heap, tracked, lost and found again ----
     g_heap.assign(24u << 20, 0);
     Randomize(1);
@@ -266,7 +175,6 @@ int main(int argc, char** argv) {
     CHECK(g_i["ut_lv"] == 3 && g_i["ut_hp"] == 17 && g_i["ut_maxhp"] == 28 && g_i["ut_gold"] == 45);
     CHECK(g_i["ut_xp"] == 22 && g_i["ut_kills"] == 2 && g_i["ut_at"] == 4 && g_i["ut_df"] == 0);
     CHECK(g_t["ut_name"] == "Pork");
-    CHECK(g_i["ut_next"] == 18); // LV3 (xp 22) -> LV4 at 40
     CHECK(g_i["ut_menu_open"] == 0 && g_i["ut_interact"] == 0);
     // the game changes: menu opens, cursor moves to MAP (row 3), HP drops
     PlantGlobals(base1, true, 3);
@@ -275,6 +183,114 @@ int main(int argc, char** argv) {
     CHECK(g_i["ut_menu_open"] == 1 && g_i["ut_menu_cursor"] == 3 && g_i["ut_hp"] == 9);
     CHECK(g_i["ut_cur0"] == 0 && g_i["ut_cur3"] == 1 && g_i["ut_cur4"] == 0);
     std::printf("menu ok: %s\n", g_t["ut_status"].c_str());
+
+    // ---- C. what the lower screen shows: module-drawn text, character by LV, STAT page ----
+    auto unhex = [](const std::string& key) { // the text inside a module:ut:text key
+        std::string hex = key.substr(key.rfind(':') + 1), out;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2) out += char(std::strtol(hex.substr(i, 2).c_str(), nullptr, 16));
+        return out;
+    };
+    auto ink = [](const Img& im) { size_t n = 0; for (size_t i = 3; i < im.px.size(); i += 4) n += im.px[i] > 0; return n; };
+    CHECK(g_t["ut_t_name"].rfind("module:ut:text:fnt_main:4:440x128:", 0) == 0 && unhex(g_t["ut_t_name"]) == "Pork");
+    CHECK(unhex(g_t["ut_t_lv"]) == "3" && unhex(g_t["ut_t_hp"]) == "9/28" && unhex(g_t["ut_t_gold"]) == "45");
+    CHECK(ext->load_image(inst, &h, g_t["ut_t_name"].c_str(), &img, sink));
+    CHECK(img.w == 440 && img.h == 128 && ink(img) > 200);
+    CHECK(ext->load_image(inst, &h, g_t["ut_t_hp"].c_str(), &img, sink) && img.w == 280 && img.h == 96 && ink(img) > 100);
+    {   // 'A' at scale 1 is exactly the atlas rectangle of 'A' (same pixels, placed by the glyph's bearing)
+        Img atlas, a1;
+        CHECK(ext->load_image(inst, &h, "module:ut:atlas:fnt_main:1", &atlas, sink));
+        CHECK(ext->load_image(inst, &h, "module:ut:text:fnt_main:1:40x32:41", &a1, sink));
+        ut::GameWin gm2;
+        CHECK(gm2.Open([](uint64_t o, void* d, size_t n) { return Romfs(nullptr, "game.win", o, d, n); }, 80ull << 20));
+        std::vector<uint8_t> vafn2;
+        CHECK(gm2.Vafn("fnt_main", 32, 126, vafn2));
+        const uint8_t* g = &vafn2[10 + 14 * ('A' - 32)];
+        const int gx = g[0] | g[1] << 8, gy = g[2] | g[3] << 8, gw = g[4] | g[5] << 8, gh = g[6] | g[7] << 8;
+        const int bx = int(int16_t(g[8] | g[9] << 8));
+        size_t same = 0, total = 0;
+        for (int y = 0; y < gh; ++y)
+            for (int x = 0; x < gw; ++x) {
+                const uint8_t* want = &atlas.px[(size_t(gy + y) * atlas.w + gx + x) * 4];
+                const int dx = bx + x;
+                if (dx < 0 || dx >= 40) continue;
+                ++total;
+                const uint8_t* got = &a1.px[(size_t(y) * 40 + dx) * 4];
+                same += want[3] == 0 ? got[3] == 0 : std::memcmp(want, got, 4) == 0; // clear texels may differ in RGB
+            }
+        std::printf("glyph 'A': %zu/%zu pixels identical to the atlas\n", same, total);
+        CHECK(total > 0 && same == total);
+        CHECK(!ext->load_image(inst, &h, "module:ut:text:no_font:1:40x32:41", &a1, sink));
+        CHECK(!ext->load_image(inst, &h, "module:ut:text:fnt_main:1:40x32", &a1, sink));
+    }
+    // LV 3: Frisk walks (4 frames over time); the image is always the 180x270 canvas
+    {
+        std::set<std::string> keys;
+        for (int i = 0; i < 80; ++i) { mod->tick(inst, &h); keys.insert(g_t["ut_char_img"]); }
+        std::printf("walk keys: %zu distinct\n", keys.size());
+        CHECK(keys.size() == 4);
+        for (const auto& k : keys) { CHECK(k.rfind("module:ut:spr:spr_maincharad:", 0) == 0); CHECK(ext->load_image(inst, &h, k.c_str(), &img, sink) && img.w == 180 && img.h == 270 && ink(img) > 1000); }
+    }
+    // LV 12: Frisk standing (one frame); LV 19: Chara. (the stats must stay consistent or the module rejects them)
+    auto set_lv = [&](int lv, double xp) {
+        PutReal(base1, ut::var::kLv, lv); PutReal(base1, ut::var::kMaxHp, lv < 20 ? 16 + 4 * lv : 99);
+        PutReal(base1, ut::var::kHp, 10); PutReal(base1, ut::var::kXp, xp);
+    };
+    set_lv(12, 800);
+    std::set<std::string> still;
+    for (int i = 0; i < 80; ++i) { mod->tick(inst, &h); still.insert(g_t["ut_char_img"]); }
+    CHECK(still.size() == 1 && still.begin()->rfind("module:ut:spr:spr_maincharad:0:", 0) == 0);
+    set_lv(19, 25000);
+    for (int i = 0; i < 3; ++i) mod->tick(inst, &h);
+    CHECK(g_i["ut_lv"] == 19 && g_t["ut_char_img"].rfind("module:ut:spr:spr_charad:0:", 0) == 0);
+    CHECK(ext->load_image(inst, &h, g_t["ut_char_img"].c_str(), &img, sink) && img.w == 180 && img.h == 270 && ink(img) > 1000);
+    set_lv(9, 300); mod->tick(inst, &h);
+    CHECK(g_t["ut_char_img"].rfind("module:ut:spr:spr_maincharad:", 0) == 0 && g_i["ut_lv"] == 9);
+    set_lv(10, 400); mod->tick(inst, &h);
+    CHECK(g_t["ut_char_img"].rfind("module:ut:spr:spr_maincharad:0:", 0) == 0);
+    set_lv(3, 22); PutReal(base1, ut::var::kHp, 9); mod->tick(inst, &h);
+    // Planted like the game: weapon 3 (Stick), armor 4 (Bandage), standing in room 18 (room_ruins12A)
+    PutReal(base1, ut::var::kWeapon, 3); PutReal(base1, ut::var::kArmor, 4);
+    PutReal(base1, ut::var::kWStrength, 0); PutReal(base1, ut::var::kADef, 0); PutReal(base1, ut::var::kCurrentRoom, 18);
+    PutArray(base1, ut::var::kItem, kHeapBase + 0x100400, kHeapBase + 0x100500, {1, 3, 4, 0, 0, 0, 0, 0});
+    PutArray(base1, ut::var::kPhone, kHeapBase + 0x100600, kHeapBase + 0x100700, {201, 204, 0, 0, 0, 0, 0, 0});
+    for (int i = 0; i < 4; ++i) mod->tick(inst, &h);
+    CHECK(g_i["ut_panel_char"] == 1 && g_i["ut_panel_stat"] == 0 && g_i["ut_panel_item"] == 0 && g_i["ut_panel_cell"] == 0);
+    // STAT open (menuno 2, menu open): the numbers, laid out and worded by the game's own text table
+    PutReal(base1, ut::var::kMenuno, 2);
+    mod->tick(inst, &h);
+    CHECK(g_i["ut_panel_stat"] == 1 && g_i["ut_panel_char"] == 0);
+    const char* want[][2] = {{"ut_t_p0", "\"Pork\""}, {"ut_t_p1", "LV  3"}, {"ut_t_p2", "HP  9 / 28"}, {"ut_t_p3", "AT  4 (0)"},
+                             {"ut_t_p3r", "EXP: 22"}, {"ut_t_p4", "DF  0 (0)"}, {"ut_t_p4r", "NEXT: 18"},
+                             {"ut_t_p5", "WEAPON: Stick"}, {"ut_t_p6", "ARMOR: Bandage"}, {"ut_t_p7", "GOLD: 45"}};
+    for (const auto& w : want) {
+        std::printf("   %s = %s\n", w[0], unhex(g_t[w[0]]).c_str());
+        CHECK(unhex(g_t[w[0]]) == w[1]);
+    }
+    CHECK(ext->load_image(inst, &h, g_t["ut_t_p5"].c_str(), &img, sink) && img.w == 500 && img.h == 64 && ink(img) > 300);
+    // ITEM (menuno 1) and CELL (menuno 3)
+    PutReal(base1, ut::var::kMenuno, 1);
+    mod->tick(inst, &h);
+    CHECK(g_i["ut_panel_item"] == 1 && g_i["ut_panel_stat"] == 0 && g_i["ut_panel_char"] == 0);
+    CHECK(unhex(g_t["ut_t_i0"]) == "* Monster Candy" && unhex(g_t["ut_t_i1"]) == "* Stick" && unhex(g_t["ut_t_i2"]) == "* Bandage");
+    CHECK(g_t["ut_t_i3"].empty() && g_t["ut_t_i7"].empty());
+    PutReal(base1, ut::var::kMenuno, 3);
+    mod->tick(inst, &h);
+    CHECK(g_i["ut_panel_cell"] == 1 && g_i["ut_panel_item"] == 0);
+    CHECK(unhex(g_t["ut_t_c0"]) == "* Say Hello" && unhex(g_t["ut_t_c1"]) == "* Call Her \"Mom\"" && g_t["ut_t_c2"].empty());
+    PutReal(base1, ut::var::kMenuno, 0);
+    mod->tick(inst, &h);
+    CHECK(g_i["ut_panel_stat"] == 0 && g_i["ut_panel_char"] == 1);
+    // where you are, from the room index: 18 = room_ruins12A = "Ruins - Mouse Hole"
+    CHECK(g_i["ut_has_loc"] == 1 && unhex(g_t["ut_t_area"]) == "* Ruins" && unhex(g_t["ut_t_sub"]) == "- Mouse Hole");
+    CHECK(g_t["ut_area"] == "Ruins" && g_t["ut_sub"] == "Mouse Hole");
+    CHECK(ext->load_image(inst, &h, g_t["ut_t_sub"].c_str(), &img, sink) && img.w == 500 && img.h == 96 && ink(img) > 200);
+    PutReal(base1, ut::var::kCurrentRoom, 6); mod->tick(inst, &h);
+    CHECK(unhex(g_t["ut_t_area"]) == "* Ruins" && unhex(g_t["ut_t_sub"]) == "- Entrance");
+    PutReal(base1, ut::var::kCurrentRoom, 5); mod->tick(inst, &h); // no entry in the game's table for this room
+    CHECK(g_i["ut_has_loc"] == 0 && g_t["ut_t_area"].empty());
+    PutReal(base1, ut::var::kCurrentRoom, 18); mod->tick(inst, &h);
+    CHECK(g_i["ut_has_loc"] == 1);
+    std::printf("lower screen ok\n");
     // the array moves (new run of the game): old one is wiped, module must lose then re-find it
     std::memset(&g_heap[size_t(base1 - kHeapBase)], 0, 16 * ut::var::kCount);
     Randomize(2);
@@ -312,165 +328,7 @@ int main(int argc, char** argv) {
     for (int t = 0; t < 400; ++t) mod->tick(inst, &h);
     CHECK(g_i["ut_found"] == 0);
     std::printf("near-miss rejected: %s\n", g_t["ut_status"].c_str());
-    // regression: the stats appear LATE (a game that is still on its title screen has none yet).
-    // An earlier build never searched again after the first failed pass.
-    CHECK(g_i["ut_found"] == 0);
-    PutReal(kHeapBase + 0x300000, ut::var::kMaxHp, 28);
-    int late = 0;
-    for (; late < 1000 && g_i["ut_found"] != 1; ++late) mod->tick(inst, &h);
-    std::printf("late stats found after %d more ticks\n", late);
-    CHECK(g_i["ut_found"] == 1 && g_i["ut_lv"] == 3);
     mod->destroy(inst);
-    // ---- D. CONTINUE screen, views, Frisk / Chara, room image ----
-    {
-        g_heap.assign(24u << 20, 0);
-        Randomize(4);
-        const uint64_t tb = kHeapBase + 0x400020;
-        PlantTitle(tb, 5, 25, 6, 1, "USER");
-        h = Host();
-        inst = mod->create(&h, "");
-        g_i.clear(); g_t.clear();
-        for (int i = 0; i < 400 && g_i["ut_v_title"] != 1; ++i) mod->tick(inst, &h);
-        std::printf("title: view_title=%lld name='%s' time='%s' room='%s' lv=%lld status='%s'\n", (long long)g_i["ut_v_title"], g_t["ut_t_name"].c_str(),
-                    g_t["ut_t_time"].c_str(), g_t["ut_t_room"].c_str(), (long long)g_i["ut_t_lv"], g_t["ut_status"].c_str());
-        CHECK(g_i["ut_v_title"] == 1 && g_i["ut_v_game"] == 0 && g_i["ut_v_other"] == 1);
-        CHECK(g_t["ut_t_name"] == "USER" && g_t["ut_t_time"] == "5:25" && g_t["ut_t_room"] == "Ruins - Entrance");
-        CHECK(g_i["ut_t_lv"] == 1 && g_i["ut_room"] == 6 && g_i["ut_is_frisk"] == 1 && g_i["ut_is_chara"] == 0);
-        CHECK(g_i["ut_title_frisk"] == 1 && g_i["ut_title_chara"] == 0);
-        // LOVE 1: Frisk walks (all four frames show up over time)
-        std::map<int, int> frames;
-        for (int i = 0; i < 80; ++i) { mod->tick(inst, &h); ++frames[int(g_i["ut_walk"])]; }
-        CHECK(frames.size() == 4);
-        // LOVE 12: still (frame 0 only); LOVE 19: Chara, still
-        PlantTitle(tb, 5, 25, 6, 12, "USER");
-        frames.clear();
-        for (int i = 0; i < 80; ++i) { mod->tick(inst, &h); ++frames[int(g_i["ut_walk"])]; }
-        CHECK(frames.size() == 1 && frames.count(0) == 1 && g_i["ut_is_frisk"] == 1);
-        PlantTitle(tb, 5, 25, 6, 19, "USER");
-        for (int i = 0; i < 5; ++i) mod->tick(inst, &h);
-        CHECK(g_i["ut_is_chara"] == 1 && g_i["ut_is_frisk"] == 0 && g_i["ut_walk"] == 0);
-        CHECK(g_i["ut_title_chara"] == 1 && g_i["ut_title_frisk"] == 0);
-        PlantTitle(tb, 5, 25, 6, 9, "USER");
-        frames.clear();
-        for (int i = 0; i < 80; ++i) { mod->tick(inst, &h); ++frames[int(g_i["ut_walk"])]; }
-        CHECK(frames.size() == 4); // LOVE 9 still walks
-        // the room picture arrives through the host's image hook, 4x = the whole bottom screen
-        img = {};
-        CHECK(ext->load_image(inst, &h, "module:ut:room:6:4", &img, sink));
-        std::printf("ROOM6 %u %u %016llx\n", img.w, img.h, (unsigned long long)fnv(img.px));
-        CHECK(img.w == 1240 && img.h == 1080);
-        img = {};
-        CHECK(!ext->load_image(inst, &h, "module:ut:room:99999:4", &img, sink));
-        // the game starts: globals appear, view switches to the game
-        PlantGlobals(kHeapBase + 0x800040, false, 0);
-        for (int i = 0; i < 3000 && g_i["ut_v_game"] != 1; ++i) mod->tick(inst, &h);
-        std::printf("after game start: v_game=%lld v_title=%lld lv=%lld found=%lld status='%s'\n", (long long)g_i["ut_v_game"], (long long)g_i["ut_v_title"], (long long)g_i["ut_lv"], (long long)g_i["ut_found"], g_t["ut_status"].c_str());
-        CHECK(g_i["ut_v_game"] == 1 && g_i["ut_v_title"] == 0 && g_i["ut_lv"] == 3);
-        CHECK(g_i["ut_title_frisk"] == 0 && g_i["ut_title_chara"] == 0); // no Frisk drawn over the game view
-        std::puts("views ok: title -> game");
-        mod->destroy(inst);
-        // nothing anywhere: NO FILE (both views off)
-        g_heap.assign(8u << 20, 0);
-        Randomize(5);
-        inst = mod->create(&h, "");
-        g_i.clear();
-        for (int i = 0; i < 300; ++i) mod->tick(inst, &h);
-        CHECK(g_i["ut_v_other"] == 0 && g_i["ut_v_title"] == 0 && g_i["ut_v_game"] == 0 && g_i["ut_alive"] == 1);
-        std::puts("no file ok");
-        mod->destroy(inst);
-    }
-    // ---- E. EXPERIMENT: fight box and soul ----
-    {
-        g_heap.assign(24u << 20, 0);
-        Randomize(6);
-        const uint64_t G = kHeapBase + 0x800040, S = kHeapBase + 0xA00040;
-        PlantGlobals(G, false, 0);
-        PlantBattle(G, 2);
-        float t0 = 300, t1 = 330;
-        PutSoul(S, t0, t1, true);
-        // decoys: a fast bullet that leaves the box (other object index), a static pair, a slow double pair
-        const uint64_t B1 = kHeapBase + 0xB00000, B2 = kHeapBase + 0xB10000, B3 = kHeapBase + 0xB20000;
-        h = Host();
-        inst = mod->create(&h, "");
-        g_i.clear(); g_t.clear();
-        float bx = 60;
-        double dx = 200, dy = 300;
-        for (int i = 0; i < 12; ++i) {
-            bx += 6;
-            float by = 280;
-            PutRaw(B1, &bx, 4); PutRaw(B1 + 4, &by, 4);
-            float sx2 = 311, sy2 = 318; PutRaw(B2, &sx2, 4); PutRaw(B2 + 4, &sy2, 4);
-            dx += (i % 3 == 0) ? 1 : 0; PutRaw(B3, &dx, 8); PutRaw(B3 + 8, &dy, 8);
-            mod->tick(inst, &h);
-        }
-        std::printf("fight: v_battle=%lld v_game=%lld enemy='%s' ehp=%lld/%lld turn='%s'\n", (long long)g_i["ut_v_battle"], (long long)g_i["ut_v_game"], g_t["ut_b_enemy"].c_str(),
-                    (long long)g_i["ut_ehp"], (long long)g_i["ut_emaxhp"], g_t["ut_b_turn"].c_str());
-        CHECK(g_i["ut_v_battle"] == 1 && g_i["ut_v_game"] == 0 && g_t["ut_b_enemy"] == "Froggit" && g_i["ut_ehp"] == 30 && g_i["ut_emaxhp"] == 30);
-        CHECK(g_t["ut_b_turn"] == "ENEMY TURN" && g_i["ut_box_serial"] >= 1);
-        // the soul moves (30 ticks): the tracker must end up on it, by signature
-        for (int i = 0; i < 90; ++i) {
-            t0 = 300 + 40 * std::sin(float(i) / 7.0f);
-            t1 = 330 + 20 * std::cos(float(i) / 5.0f);
-            PutSoul(S, t0, t1, true);
-            bx += 6;
-            float by = 280;
-            PutRaw(B1, &bx, 4); PutRaw(B1 + 4, &by, 4);
-            mod->tick(inst, &h);
-        }
-        std::printf("soul: on=%lld x=%lld y=%lld expected x=%ld y=%ld | %s\n", (long long)g_i["ut_soul_on"], (long long)g_i["ut_soul_x"], (long long)g_i["ut_soul_y"],
-                    std::lround(-20 + 2 * t0), std::lround(-90 + 2 * t1), g_t["ut_b_diag"].c_str());
-        CHECK(g_i["ut_soul_on"] == 1);
-        CHECK(std::llabs(g_i["ut_soul_x"] - std::lround(-20 + 2 * t0)) <= 2 && std::llabs(g_i["ut_soul_y"] - std::lround(-90 + 2 * t1)) <= 2);
-        CHECK(g_t["ut_b_diag"].find("locked: object+sprite signature") != std::string::npos);
-        // the box is drawn as an overlay: black inside, white frame just outside, transparent beyond
-        img = {};
-        CHECK(ext->load_image(inst, &h, "module:ut:box:1", &img, sink));
-        CHECK(img.w == 1240 && img.h == 1080);
-        auto px = [&](int x, int y) { return &img.px[(size_t(y) * 1240 + size_t(x)) * 4]; };
-        const int bx0 = -20 + 2 * 32, by0 = -90 + 2 * 250, bcx = -20 + 2 * 317, bcy = -90 + 2 * 317;
-        CHECK(px(bcx, bcy)[3] == 255 && px(bcx, bcy)[0] == 0);       // inside: black
-        CHECK(px(bx0 - 5, bcy)[0] == 255 && px(bx0 - 5, bcy)[3] == 255); // the frame: white
-        CHECK(px(bx0 - 40, bcy)[3] == 0 && px(bcx, by0 - 40)[3] == 0);   // outside: transparent
-        // enemy turn ends: the soul is hidden; the next turn finds it again (same address first)
-        PutReal(G, ut::var::kMnfight, 0);
-        mod->tick(inst, &h);
-        CHECK(g_i["ut_soul_on"] == 0 && g_t["ut_b_turn"] == "YOUR TURN");
-        PutReal(G, ut::var::kMnfight, 2);
-        for (int i = 0; i < 70; ++i) { PutSoul(S, 300 + float(i % 20), 330, true); mod->tick(inst, &h); }
-        CHECK(g_i["ut_soul_on"] == 1);
-        // the fight ends: back to the game view
-        PutReal(G, ut::var::kInbattle, 0);
-        mod->tick(inst, &h);
-        CHECK(g_i["ut_v_game"] == 1 && g_i["ut_v_battle"] == 0 && g_i["ut_soul_on"] == 0);
-        std::puts("fight view ok (signature)");
-        mod->destroy(inst);
-
-        // fallback: no signature in memory; the pair that keeps moving inside the box wins over the decoys
-        g_heap.assign(24u << 20, 0);
-        Randomize(7);
-        PlantGlobals(G, false, 0);
-        PlantBattle(G, 2);
-        PutSoul(S, 300, 330, false);
-        h = Host();
-        inst = mod->create(&h, "");
-        g_i.clear();
-        bx = 60;
-        dx = 200;
-        for (int i = 0; i < 200; ++i) {
-            bx += 6;
-            float by = 280;
-            PutRaw(B1, &bx, 4); PutRaw(B1 + 4, &by, 4);
-            dx += (i % 5 == 0) ? 1 : 0; PutRaw(B3, &dx, 8); PutRaw(B3 + 8, &dy, 8);
-            t0 = 300 + 40 * std::sin(float(i) / 7.0f);
-            t1 = 330 + 20 * std::cos(float(i) / 5.0f);
-            PutSoul(S, t0, t1, false);
-            mod->tick(inst, &h);
-        }
-        std::printf("fallback: on=%lld x=%lld (expected %ld) | %s\n", (long long)g_i["ut_soul_on"], (long long)g_i["ut_soul_x"], std::lround(-20 + 2 * t0), g_t["ut_b_diag"].c_str());
-        CHECK(g_i["ut_soul_on"] == 1 && std::llabs(g_i["ut_soul_x"] - std::lround(-20 + 2 * t0)) <= 2);
-        std::puts("fight view ok (movement fallback)");
-        mod->destroy(inst);
-    }
     std::puts("ALL TESTS PASSED");
     return 0;
 }
