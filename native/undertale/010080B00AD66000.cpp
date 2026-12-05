@@ -18,7 +18,9 @@
 //   ut_status     one line of diagnostics to show on screen while testing
 // Images:  module:ut:spr:<sprite>[:<frame>[:<scale>]]    module:ut:atlas:<font>[:<scale>]
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <mutex>
@@ -45,6 +47,33 @@ constexpr u64 kTitleId = 0x010080B00AD66000ULL;
 constexpr u64 kStrikesMax = 90;  // ~1.5 s of mismatches before the stats are considered lost
 constexpr u64 kRescanWait = 120; // ~2 s between full heap passes while nothing is found
 constexpr int kMenuInteract = 5; // hypothesis, see header
+constexpr int kMenunoStat = 2;   // hypothesis: menuno 0 main, 1 ITEM, 2 STAT, 3 CELL
+
+// ---- what the bottom screen shows (pure functions, checked by tests/ut_test.cpp) ----------------------------
+// Text is drawn by the module into fixed-size images (see ut_gm.h TextImage), so the manifest rect of each text
+// field is its canvas and nothing is ever stretched or left to the host's font.
+std::string HexOf(const std::string& t) {
+    static const char* d = "0123456789ABCDEF";
+    std::string o;
+    for (unsigned char c : t) o += d[c >> 4], o += d[c & 15];
+    return o;
+}
+std::string TextKey(int scale, int w, int h, const std::string& text) {
+    return "module:ut:text:fnt_main:" + std::to_string(scale) + ":" + std::to_string(w) + "x" + std::to_string(h) + ":" + HexOf(text);
+}
+// Who walks on the lower screen: LV 1-9 Frisk walking, LV 10-18 Frisk standing, LV 19-20 Chara.
+// (The request names LV 10 twice; LV 10 is taken as the start of "standing".) The canvas is 180x270 = 20x30 at x9.
+constexpr int kCharW = 180, kCharH = 270, kCharScale = 9, kWalkTicks = 10;
+std::string CharKey(int lv, u64 ticks) {
+    const char* spr = lv >= 19 ? "spr_charad" : "spr_maincharad";
+    const u64 frame = lv >= 1 && lv <= 9 ? (ticks / kWalkTicks) % 4 : 0;
+    return std::string("module:ut:spr:") + spr + ":" + std::to_string(frame) + ":" + std::to_string(kCharScale) + ":" +
+           std::to_string(kCharW) + "x" + std::to_string(kCharH);
+}
+// Experience still missing for the next LV (0 at LV 20).
+long NextXp(int lv, long xp) {
+    return lv >= 20 ? 0 : std::max(0L, long(ut::XpFloor(lv + 1)) - xp);
+}
 
 struct Module {
     EdenDsmodHostApi host{};
@@ -163,6 +192,29 @@ struct Module {
             std::snprintf(k, sizeof k, "ut_cur%d", r);
             i(k, has && int(interact) == kMenuInteract && int(cursor) == r ? 1 : 0);
         }
+        {   // module-drawn text (name 4x, the rest 3x) and the character; empty while there is no game state
+            const auto t = [&](const char* k, int scale, int w, const std::string& text) {
+                h->publish_text(h->userdata, k, has ? TextKey(scale, w, scale * 32, text).c_str() : "");
+            };
+            const int lv = int(stats.lv);
+            t("ut_t_name", 4, 440, name);
+            t("ut_t_lv", 3, 240, std::to_string(lv));
+            t("ut_t_hp", 3, 280, std::to_string(int(stats.hp)) + "/" + std::to_string(int(stats.maxhp)));
+            t("ut_t_gold", 3, 240, std::to_string(int(stats.gold)));
+            t("ut_t_s0", 3, 460, "AT " + std::to_string(int(stats.at)));
+            t("ut_t_s1", 3, 460, "DF " + std::to_string(int(stats.df)));
+            t("ut_t_s2", 3, 460, "EXP " + std::to_string(int(stats.xp)));
+            t("ut_t_s3", 3, 460, "NEXT " + std::to_string(NextXp(lv, long(stats.xp))));
+            t("ut_t_s4", 3, 460, "KILLS " + std::to_string(int(stats.kills)));
+            h->publish_text(h->userdata, "ut_char_img", has ? CharKey(lv, ticks).c_str() : "");
+            // main menu open on STAT (HYPOTHESIS: global.menuno == 2; ut_status prints menuno to confirm)
+            const bool stat_page = has && int(interact) == kMenuInteract && int(menuno) == kMenunoStat;
+            i("ut_panel_stat", stat_page ? 1 : 0);
+            i("ut_panel_char", has && !stat_page ? 1 : 0);
+            std::string st = status;
+            for (char& c : st) c = char(std::toupper(static_cast<unsigned char>(c)));
+            h->publish_text(h->userdata, "ut_t_status", TextKey(1, 560, 32, st).c_str());
+        }
         h->publish_text(h->userdata, "ut_name", has ? name.c_str() : "");
         h->publish_text(h->userdata, "ut_area", "");
         h->publish_text(h->userdata, "ut_sub", "");
@@ -200,7 +252,23 @@ struct Module {
         int w = 0, ht = 0;
         std::vector<u8> px;
         if (parts[0] == "spr") {
-            if (!gm.SpriteFrame(parts[1], size_t(std::max(0L, num(2, 0))), int(std::max(1L, num(3, 1))), w, ht, px)) return false;
+            int cw = 0, ch = 0;
+            if (parts.size() > 4 && std::sscanf(parts[4].c_str(), "%dx%d", &cw, &ch) == 2) { // fixed canvas, bottom-centre
+                if (!gm.SpriteOnCanvas(parts[1], size_t(std::max(0L, num(2, 0))), int(std::max(1L, num(3, 1))), cw, ch, px)) return false;
+                w = cw, ht = ch;
+            } else if (!gm.SpriteFrame(parts[1], size_t(std::max(0L, num(2, 0))), int(std::max(1L, num(3, 1))), w, ht, px)) {
+                return false;
+            }
+        } else if (parts[0] == "text") { // text:<font>:<scale>:<W>x<H>:<hex of the ASCII text>
+            int cw = 0, ch = 0;
+            if (parts.size() != 5 || std::sscanf(parts[3].c_str(), "%dx%d", &cw, &ch) != 2) return false;
+            std::string text;
+            for (size_t i = 0; i + 1 < parts[4].size(); i += 2) {
+                char b[3] = {parts[4][i], parts[4][i + 1], 0};
+                text += char(std::strtol(b, nullptr, 16));
+            }
+            if (!gm.TextImage(parts[1], int(std::max(1L, num(2, 1))), cw, ch, text, px)) return false;
+            w = cw, ht = ch;
         } else if (parts[0] == "atlas") {
             if (!gm.FontAtlas(parts[1], int(std::max(1L, num(2, 1))), w, ht, px)) return false;
         } else {
