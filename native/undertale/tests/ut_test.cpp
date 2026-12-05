@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <random>
 #include <string>
 #include <vector>
@@ -172,6 +173,82 @@ int main(int argc, char** argv) {
     CHECK(g_i["ut_menu_open"] == 1 && g_i["ut_menu_cursor"] == 3 && g_i["ut_hp"] == 9);
     CHECK(g_i["ut_cur0"] == 0 && g_i["ut_cur3"] == 1 && g_i["ut_cur4"] == 0);
     std::printf("menu ok: %s\n", g_t["ut_status"].c_str());
+
+    // ---- C. what the lower screen shows: module-drawn text, character by LV, STAT page ----
+    auto unhex = [](const std::string& key) { // the text inside a module:ut:text key
+        std::string hex = key.substr(key.rfind(':') + 1), out;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2) out += char(std::strtol(hex.substr(i, 2).c_str(), nullptr, 16));
+        return out;
+    };
+    auto ink = [](const Img& im) { size_t n = 0; for (size_t i = 3; i < im.px.size(); i += 4) n += im.px[i] > 0; return n; };
+    CHECK(g_t["ut_t_name"].rfind("module:ut:text:fnt_main:4:440x128:", 0) == 0 && unhex(g_t["ut_t_name"]) == "Pork");
+    CHECK(unhex(g_t["ut_t_lv"]) == "3" && unhex(g_t["ut_t_hp"]) == "9/28" && unhex(g_t["ut_t_gold"]) == "45");
+    CHECK(ext->load_image(inst, &h, g_t["ut_t_name"].c_str(), &img, sink));
+    CHECK(img.w == 440 && img.h == 128 && ink(img) > 200);
+    CHECK(ext->load_image(inst, &h, g_t["ut_t_hp"].c_str(), &img, sink) && img.w == 280 && img.h == 96 && ink(img) > 100);
+    {   // 'A' at scale 1 is exactly the atlas rectangle of 'A' (same pixels, placed by the glyph's bearing)
+        Img atlas, a1;
+        CHECK(ext->load_image(inst, &h, "module:ut:atlas:fnt_main:1", &atlas, sink));
+        CHECK(ext->load_image(inst, &h, "module:ut:text:fnt_main:1:40x32:41", &a1, sink));
+        ut::GameWin gm2;
+        CHECK(gm2.Open([](uint64_t o, void* d, size_t n) { return Romfs(nullptr, "game.win", o, d, n); }, 80ull << 20));
+        std::vector<uint8_t> vafn2;
+        CHECK(gm2.Vafn("fnt_main", 32, 126, vafn2));
+        const uint8_t* g = &vafn2[10 + 14 * ('A' - 32)];
+        const int gx = g[0] | g[1] << 8, gy = g[2] | g[3] << 8, gw = g[4] | g[5] << 8, gh = g[6] | g[7] << 8;
+        const int bx = int(int16_t(g[8] | g[9] << 8));
+        size_t same = 0, total = 0;
+        for (int y = 0; y < gh; ++y)
+            for (int x = 0; x < gw; ++x) {
+                const uint8_t* want = &atlas.px[(size_t(gy + y) * atlas.w + gx + x) * 4];
+                const int dx = bx + x;
+                if (dx < 0 || dx >= 40) continue;
+                ++total;
+                const uint8_t* got = &a1.px[(size_t(y) * 40 + dx) * 4];
+                same += want[3] == 0 ? got[3] == 0 : std::memcmp(want, got, 4) == 0; // clear texels may differ in RGB
+            }
+        std::printf("glyph 'A': %zu/%zu pixels identical to the atlas\n", same, total);
+        CHECK(total > 0 && same == total);
+        CHECK(!ext->load_image(inst, &h, "module:ut:text:no_font:1:40x32:41", &a1, sink));
+        CHECK(!ext->load_image(inst, &h, "module:ut:text:fnt_main:1:40x32", &a1, sink));
+    }
+    // LV 3: Frisk walks (4 frames over time); the image is always the 180x270 canvas
+    {
+        std::set<std::string> keys;
+        for (int i = 0; i < 80; ++i) { mod->tick(inst, &h); keys.insert(g_t["ut_char_img"]); }
+        std::printf("walk keys: %zu distinct\n", keys.size());
+        CHECK(keys.size() == 4);
+        for (const auto& k : keys) { CHECK(k.rfind("module:ut:spr:spr_maincharad:", 0) == 0); CHECK(ext->load_image(inst, &h, k.c_str(), &img, sink) && img.w == 180 && img.h == 270 && ink(img) > 1000); }
+    }
+    // LV 12: Frisk standing (one frame); LV 19: Chara. (the stats must stay consistent or the module rejects them)
+    auto set_lv = [&](int lv, double xp) {
+        PutReal(base1, ut::var::kLv, lv); PutReal(base1, ut::var::kMaxHp, lv < 20 ? 16 + 4 * lv : 99);
+        PutReal(base1, ut::var::kHp, 10); PutReal(base1, ut::var::kXp, xp);
+    };
+    set_lv(12, 800);
+    std::set<std::string> still;
+    for (int i = 0; i < 80; ++i) { mod->tick(inst, &h); still.insert(g_t["ut_char_img"]); }
+    CHECK(still.size() == 1 && still.begin()->rfind("module:ut:spr:spr_maincharad:0:", 0) == 0);
+    set_lv(19, 25000);
+    for (int i = 0; i < 3; ++i) mod->tick(inst, &h);
+    CHECK(g_i["ut_lv"] == 19 && g_t["ut_char_img"].rfind("module:ut:spr:spr_charad:0:", 0) == 0);
+    CHECK(ext->load_image(inst, &h, g_t["ut_char_img"].c_str(), &img, sink) && img.w == 180 && img.h == 270 && ink(img) > 1000);
+    set_lv(9, 300); mod->tick(inst, &h);
+    CHECK(g_t["ut_char_img"].rfind("module:ut:spr:spr_maincharad:", 0) == 0 && g_i["ut_lv"] == 9);
+    set_lv(10, 400); mod->tick(inst, &h);
+    CHECK(g_t["ut_char_img"].rfind("module:ut:spr:spr_maincharad:0:", 0) == 0);
+    set_lv(3, 22); PutReal(base1, ut::var::kHp, 9); mod->tick(inst, &h);
+    // STAT open (menuno 2, menu open): the numbers replace the character
+    CHECK(g_i["ut_panel_char"] == 1 && g_i["ut_panel_stat"] == 0);
+    PutReal(base1, ut::var::kMenuno, 2);
+    mod->tick(inst, &h);
+    CHECK(g_i["ut_panel_stat"] == 1 && g_i["ut_panel_char"] == 0);
+    CHECK(unhex(g_t["ut_t_s0"]) == "AT 4" && unhex(g_t["ut_t_s1"]) == "DF 0" && unhex(g_t["ut_t_s2"]) == "EXP 22" &&
+          unhex(g_t["ut_t_s3"]) == "NEXT 18" && unhex(g_t["ut_t_s4"]) == "KILLS 2");
+    PutReal(base1, ut::var::kMenuno, 0);
+    mod->tick(inst, &h);
+    CHECK(g_i["ut_panel_stat"] == 0 && g_i["ut_panel_char"] == 1);
+    std::printf("lower screen ok\n");
     // the array moves (new run of the game): old one is wiped, module must lose then re-find it
     std::memset(&g_heap[size_t(base1 - kHeapBase)], 0, 16 * ut::var::kCount);
     Randomize(2);

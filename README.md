@@ -1,9 +1,20 @@
-# Undertale (Switch) companion para Eden Duo — v0.1
+# Undertale (Switch) companion para Eden Duo — v0.2
 
-Pantalla inferior del AYN Thor con el menú de Undertale: nombre, LV, HP, oro y el corazón del menú de pausa.
-Basado en el companion de VA-11 Hall-A (también GameMaker). Solo lee la memoria del juego; no escribe nada.
+Pantalla inferior del AYN Thor con el menú de Undertale. Basado en el companion de VA-11 Hall-A (también GameMaker).
+Solo lee la memoria del juego; no escribe nada. Build soportado: `4FCC0B0A5B4C63F5…`, Title ID `010080B00AD66000`.
 
-Build soportado: Build ID `4FCC0B0A5B4C63F5…` (el `main` de tu exefs), Title ID `010080B00AD66000`.
+## Qué cambió en v0.2
+
+- **Letras del tamaño del preview.** Todo el texto ahora lo dibuja el módulo con la `fnt_main` de tu `game.win`
+  (`module:ut:text:…`) en imágenes de tamaño fijo, así el manifest ya no depende de la fuente del host. Compruebo
+  en PC que cada glifo es idéntico al atlas del juego y que ninguna imagen se estira (`research/preview_*.png`).
+- **Título:** sin partida cargada (`ut_found = 0`) solo se ve el logo de Undertale (`spr_undertaletitle`).
+- **Personaje en el cuadro de abajo a la izquierda, según LV:** 1–9 Frisk caminando (4 frames), 10–18 Frisk quieto,
+  19–20 Chara. (Pediste el LV 10 en los dos rangos: lo dejé en "quieto".)
+- **STAT:** con el menú abierto en STAT, ese cuadro muestra AT, DF, EXP, NEXT y KILLS en lugar del personaje.
+- **Corazón:** igual que antes (`ut_cur0..4`), una fila a la vez.
+- **Workflow de GitHub incluido** (`.github/workflows/build-undertale.yml`): el README anterior lo mencionaba pero no venía en el zip.
+- El manifest ahora se genera con `tools/gen_manifest.py` (edita el layout ahí y vuelve a correrlo).
 
 ## 1. Compilarlo (GitHub, sin instalar nada)
 
@@ -26,14 +37,23 @@ y `stb_image.h`, y compila para `android-arm64-v8a` con el NDK del runner.
    - `ok int<A> menu<B> bat<C> cur<D>` : las encontró. `int` es `global.interact`, `menu` es `global.menuno`,
      `bat` es `global.inbattle`, `cur` es la fila del cursor.
 
-## 3. Qué NO está verificado (no pude correr el emulador)
+## 3. Qué NO está verificado (no pude correr el emulador ni el juego)
 
-- **Que el arreglo de globales esté donde supongo.** Lo deduje de `game.win` (4037 ids compartidos, ranuras de 16 bytes).
-  Si el módulo no encuentra tus stats (`searching…` para siempre en partida), esa hipótesis es la que falla.
-- **`interact == 5` = menú abierto**, y que `menucoord[0]` se lea con el formato de arreglo que probé (hay dos intentos).
-  El log del módulo escribe una línea `UT … menu_open=… menucoord_hdr=<hex>` cada vez que abres o cierras el menú.
-- Ubicación (cuadro "Ruins / Mouse Hole") y mapa: pendientes. Falta localizar la sala actual en memoria.
-- Compilé y probé el módulo contra tu `game.win` real y una memoria simulada, pero con un SDK de prueba, no con el real.
+- Lo verificado en PC contra tu `game.win` real: lectura de fuente/sprites, texto, sprites por LV, animación, páginas.
+  Corre con `native/undertale/tests/run_tests.sh <game.win>` (usa un SDK de prueba, no el real).
+- **Que el arreglo de globales esté donde se supone** (ver `ut_scan.h`). Si ves `searching…` para siempre en partida,
+  esa hipótesis es la que falla; y entonces no habrá corazón, stats ni personaje.
+- **`interact == 5` = menú abierto** y **`menuno == 2` = STAT** (0 principal, 1 ITEM, 2 STAT, 3 CELL: de memoria, sin confirmar).
+  La línea gris de abajo (`ut_status`) muestra `int`/`menu`/`cur`: dime qué números salen al abrir cada pantalla y lo ajusto.
+- El texto con la fuente del juego sí debería verse como el preview, pero no pude confirmar cómo lo pinta el host real.
+
+## Pendiente (no hecho en esta versión)
+
+- **ITEM y CELL** (inventario y celular con nombres): faltan los nombres de objetos/contactos. Las ids están en
+  `global.item[]` / `global.phone[]`, pero los nombres salen de scripts del juego y no los he podido extraer todavía.
+- **Cuadro de ubicación** (Ruins / Mouse Hole): vacío. `research/rooms.json` ya tiene la tabla; falta confirmar `global.currentroom`.
+- **Pantalla de cargar partida** (Frisk + stats + mapa guardado de fondo): no hay forma segura de detectarla aún, y dibujar
+  salas desde `game.win` es otro trabajo aparte. Hoy solo hay "título" (logo) y "partida cargada".
 
 ## 4. Si algo falla, mándame
 

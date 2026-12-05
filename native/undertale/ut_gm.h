@@ -88,6 +88,74 @@ public:
         if (it == fonts_.end()) return false;
         return Tpag(it->second.tpag, scale, false, w, h, rgba);
     }
+    // Text drawn with a game font into a fixed transparent canvas (cw x ch px), left/top aligned, at an
+    // integer glyph scale. The game's own glyph cells are copied from the font atlas, so the result looks
+    // exactly like the game's text and does not depend on the host's text renderer. ASCII only; any other
+    // byte draws '?'. Ink is whatever the atlas holds (white with alpha); tint it in the manifest.
+    bool TextImage(const std::string& font, int scale, int cw, int ch, const std::string& text,
+                   std::vector<uint8_t>& rgba) {
+        const auto it = fonts_.find(font);
+        if (it == fonts_.end() || scale < 1 || scale > 16 || cw < 1 || ch < 1 || cw > 4096 || ch > 4096) return false;
+        auto cached = atlas_cache_.find(font);
+        if (cached == atlas_cache_.end()) {
+            AtlasCopy a;
+            if (!Tpag(it->second.tpag, 1, false, a.w, a.h, a.px)) return false;
+            cached = atlas_cache_.emplace(font, std::move(a)).first;
+        }
+        const AtlasCopy& atlas = cached->second;
+        std::map<uint16_t, const Glyph*> by;
+        for (const auto& g : it->second.glyphs) by[g.ch] = &g;
+        rgba.assign(size_t(cw) * size_t(ch) * 4, 0);
+        long pen = 0;
+        for (unsigned char c : text) {
+            auto g = by.find((c >= 32 && c <= 126) ? c : '?');
+            if (g == by.end()) continue;
+            const Glyph& gl = *g->second;
+            if (int(gl.x) + gl.w <= atlas.w && int(gl.y) + gl.h <= atlas.h) {
+                for (int y = 0; y < gl.h; ++y)
+                    for (int x = 0; x < gl.w; ++x) {
+                        const uint8_t* src = &atlas.px[(size_t(gl.y + y) * size_t(atlas.w) + size_t(gl.x + x)) * 4];
+                        if (src[3] == 0) continue;
+                        for (int j = 0; j < scale; ++j)
+                            for (int i = 0; i < scale; ++i) {
+                                const long px = pen + long(gl.offset + x) * scale + i, py = long(y) * scale + j;
+                                if (px < 0 || py < 0 || px >= cw || py >= ch) continue;
+                                std::memcpy(&rgba[(size_t(py) * size_t(cw) + size_t(px)) * 4], src, 4);
+                            }
+                    }
+            }
+            pen += long(gl.shift) * scale;
+        }
+        return true;
+    }
+
+    // A sprite frame placed bottom-centre on a fixed transparent canvas, so every frame of an animation (and
+    // different sprites) share one image size and a fixed manifest rect never stretches them.
+    bool SpriteOnCanvas(const std::string& name, size_t frame, int scale, int cw, int ch, std::vector<uint8_t>& rgba) {
+        int w = 0, h = 0;
+        std::vector<uint8_t> spr;
+        if (cw < 1 || ch < 1 || cw > 4096 || ch > 4096) return false;
+        if (!SpriteFrame(name, frame, scale, w, h, spr)) return false;
+        rgba.assign(size_t(cw) * size_t(ch) * 4, 0);
+        const int ox = (cw - w) / 2, oy = ch - h;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const int px = ox + x, py = oy + y;
+                if (px < 0 || py < 0 || px >= cw || py >= ch) continue;
+                std::memcpy(&rgba[(size_t(py) * size_t(cw) + size_t(px)) * 4], &spr[(size_t(y) * size_t(w) + size_t(x)) * 4], 4);
+            }
+        return true;
+    }
+    size_t FrameCount(const std::string& sprite) const {
+        const auto it = sprites_.find(sprite);
+        return it == sprites_.end() ? 0 : it->second.frames.size();
+    }
+    // Native bounding box of a sprite (the size SpriteFrame gives at scale 1).
+    bool SpriteSize(const std::string& sprite, int& w, int& h) {
+        std::vector<uint8_t> px;
+        return SpriteFrame(sprite, 0, 1, w, h, px);
+    }
+
     // "VAFN" metrics for the host's font hook: u16 line_height, u16 first, u16 count, then per glyph
     // u16 x,y,w,h, s16 bearing_x, bearing_y, u16 advance. Codepoints without a glyph are empty.
     bool Vafn(const std::string& name, uint16_t first, uint16_t last, std::vector<uint8_t>& out) const {
@@ -136,6 +204,11 @@ private:
     std::vector<uint64_t> png_off_;
     std::vector<uint64_t> png_end_;
     std::map<int, Tex> tex_cache_;
+    struct AtlasCopy {
+        int w = 0, h = 0;
+        std::vector<uint8_t> px;
+    };
+    std::map<std::string, AtlasCopy> atlas_cache_;
 
     std::vector<uint8_t> Load(const char* tag) const {
         const Chunk c = chunks_.at(tag);
