@@ -56,21 +56,23 @@ static EdenDsmodHostApi Host() {
     h.log = Log;
     return h;
 }
+static uint64_t g_ts = 16; // slot size planted (UT_TEST_STRIDE); anything but 16 also scribbles the kind word
 static void PutReal(uint64_t base, int id, double v) {
-    uint8_t* p = &g_heap[size_t(base - kHeapBase) + 16 * size_t(id)];
-    std::memset(p, 0, 16);
+    uint8_t* p = &g_heap[size_t(base - kHeapBase) + g_ts * size_t(id)];
+    std::memset(p, 0, g_ts);
     std::memcpy(p, &v, 8);
+    if (g_ts != 16) { const uint32_t junk = 0x7; std::memcpy(p + 12, &junk, 4); }
 }
 static void PutRaw(uint64_t at, const void* d, size_t n) { std::memcpy(&g_heap[size_t(at - kHeapBase)], d, n); }
 static void PutArray(uint64_t base, int id, uint64_t hdr, uint64_t arr, const std::vector<double>& v) {
     const uint64_t pa = arr; // kind 2 -> {int refcount; pad; RValue* pArray} -> elements of 16 bytes
     PutRaw(hdr + 8, &pa, 8);
-    for (size_t i = 0; i < v.size(); ++i) { uint8_t e[16] = {}; std::memcpy(e, &v[i], 8); PutRaw(arr + 16 * i, e, 16); }
+    for (size_t i = 0; i < v.size(); ++i) { uint8_t e[16] = {}; std::memcpy(e, &v[i], 8); PutRaw(arr + g_ts * i, e, 16); }
     uint8_t a[16] = {};
     std::memcpy(a, &hdr, 8);
     const uint32_t k2 = 2;
     std::memcpy(a + 12, &k2, 4);
-    PutRaw(base + 16 * uint64_t(id), a, 16);
+    PutRaw(base + g_ts * uint64_t(id), a, 16);
 }
 static void PlantGlobals(uint64_t base, bool menu_open, int cursor) {
     PutReal(base, ut::var::kLv, 3);
@@ -92,7 +94,7 @@ static void PlantGlobals(uint64_t base, bool menu_open, int cursor) {
     std::memcpy(v, &refstr, 8);
     const uint32_t k1 = 1;
     std::memcpy(v + 12, &k1, 4);
-    PutRaw(base + 16 * ut::var::kCharname, v, 16);
+    PutRaw(base + g_ts * ut::var::kCharname, v, 16);
     // menucoord: kind 2 -> {int refcount; pad; RValue* pArray} -> [cursor, ...]
     const uint64_t hdr = kHeapBase + 0x100200, arr = kHeapBase + 0x100300;
     const uint64_t pa = arr;
@@ -105,7 +107,7 @@ static void PlantGlobals(uint64_t base, bool menu_open, int cursor) {
     std::memcpy(a, &hdr, 8);
     const uint32_t k2 = 2;
     std::memcpy(a + 12, &k2, 4);
-    PutRaw(base + 16 * ut::var::kMenucoord, a, 16);
+    PutRaw(base + g_ts * ut::var::kMenucoord, a, 16);
 }
 static void Randomize(uint32_t seed) {
     std::mt19937_64 rng(seed);
@@ -117,6 +119,8 @@ static void Randomize(uint32_t seed) {
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
 int main(int argc, char** argv) {
+    if (const char* e = std::getenv("UT_TEST_STRIDE")) g_ts = std::strtoull(e, nullptr, 10);
+    std::printf("planted slot size: %llu\n", (unsigned long long)g_ts);
     g_win = argc > 1 ? argv[1] : "game.win";
     const EdenDsmodModuleApi* mod = eden_dsmod_get_module();
     const EdenDsmodModuleExtensions* ext = eden_dsmod_get_extensions();
@@ -168,7 +172,7 @@ int main(int argc, char** argv) {
     h = Host();
     inst = mod->create(&h, "");
     int ticks = 0;
-    while (ticks < 20 && g_i["ut_found"] != 1) { mod->tick(inst, &h); ++ticks; }
+    while (ticks < 3000 && g_i["ut_found"] != 1) { mod->tick(inst, &h); ++ticks; }
     std::printf("found after %d ticks, status='%s'\n", ticks, g_t["ut_status"].c_str());
     CHECK(g_i["ut_found"] == 1);
     mod->tick(inst, &h);
@@ -292,7 +296,7 @@ int main(int argc, char** argv) {
     CHECK(g_i["ut_has_loc"] == 1);
     std::printf("lower screen ok\n");
     // the array moves (new run of the game): old one is wiped, module must lose then re-find it
-    std::memset(&g_heap[size_t(base1 - kHeapBase)], 0, 16 * ut::var::kCount);
+    std::memset(&g_heap[size_t(base1 - kHeapBase)], 0, g_ts * ut::var::kCount);
     Randomize(2);
     const uint64_t base2 = kHeapBase + 0x1200090;
     PlantGlobals(base2, false, 0);
@@ -328,6 +332,22 @@ int main(int argc, char** argv) {
     for (int t = 0; t < 400; ++t) mod->tick(inst, &h);
     CHECK(g_i["ut_found"] == 0);
     std::printf("near-miss rejected: %s\n", g_t["ut_status"].c_str());
+    mod->destroy(inst);
+    // The game has no variables yet when the module starts (title screen): the first passes find nothing, and the
+    // module must keep scanning and lock on once the game creates them. (v0.2/v0.3 never scanned again after pass 1.)
+    g_heap.assign(24u << 20, 0);
+    Randomize(5);
+    h = Host();
+    inst = mod->create(&h, "");
+    g_i.clear();
+    for (int t = 0; t < 700; ++t) mod->tick(inst, &h); // several full passes with nothing to find
+    CHECK(g_i["ut_found"] == 0);
+    std::printf("title screen: %s\n", g_t["ut_status"].c_str());
+    PlantGlobals(kHeapBase + 0x500040, false, 0);      // the player loads a game
+    int late = 0;
+    while (late < 3000 && g_i["ut_found"] != 1) { mod->tick(inst, &h); ++late; }
+    std::printf("found %d ticks after the game created its variables\n", late);
+    CHECK(g_i["ut_found"] == 1);
     mod->destroy(inst);
     std::puts("ALL TESTS PASSED");
     return 0;

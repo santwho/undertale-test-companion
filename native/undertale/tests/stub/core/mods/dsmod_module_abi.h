@@ -14,6 +14,7 @@ struct EdenDsmodHostApi {
     void* userdata;
     uint64_t title_id;
     uint64_t main_base;
+    uint64_t main_size;
     const uint8_t* (*get_read_pointer)(void*, uint64_t, size_t);
     uint64_t (*get_heap_begin)(void*);
     uint64_t (*get_heap_end)(void*);

@@ -3,6 +3,23 @@
 Pantalla inferior del AYN Thor con el menú de Undertale. Basado en el companion de VA-11 Hall-A (también GameMaker).
 Solo lee la memoria del juego; no escribe nada. Build soportado: `4FCC0B0A5B4C63F5…`, Title ID `010080B00AD66000`.
 
+## v0.3.1 — se quedaba en el logo (arreglado)
+
+**Causa:** después de la primera pasada de búsqueda sin resultado, la espera entre pasadas se volvía a armar en cada tick,
+así que **nunca escaneaba otra vez**. La primera pasada ocurre en el título, cuando el juego todavía no tiene las
+variables, y por eso se quedaba en `searching pass 1` con el logo para siempre (v0.2 y v0.3). Ahora reescanea cada ~2 s
+y se engancha en cuanto cargas una partida (hay una prueba nueva que arranca "en el título" y planta las variables después).
+
+**Además** (por si la disposición de memoria del runner no es la supuesta): las pasadas impares son "loose" y prueban
+huecos de 16/24/32/40/48 bytes por variable sin exigir el campo `kind`; busca también en la región del ejecutable.
+
+**Línea gris de abajo** (`scan p<N> strict|loose <MB> rd<%> lv<N> best<S>@<hueco>`), para saber dónde falla:
+- `<MB>`: memoria que se escanea; `rd`: % de páginas legibles (si es 0%, el módulo no puede leer la memoria del juego).
+- `lv`: coincidencias de "LV 1..20"; si es 0 con `rd` alto, el nivel no está guardado como número normal.
+- `best<S>@<hueco>`: cuántas comprobaciones de stats pasó el mejor candidato (de 8) y con qué hueco. Si `lv` es grande pero
+  `best` se queda en 0–1, la disposición no es la supuesta: mándame esos números.
+- Al engancharse dice `ok … s16` (o `s24L`, etc.).
+
 ## Qué cambió en v0.3 (sobre v0.2)
 
 - **El menú del juego (Y/X) ahora está en la pantalla de abajo**, en el cuadro de abajo a la izquierda, con las mismas

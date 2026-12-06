@@ -213,16 +213,23 @@ struct Module {
                 } else {
                     const u64 hb = host.get_heap_begin ? host.get_heap_begin(host.userdata) : 0;
                     const u64 he = host.get_heap_end ? host.get_heap_end(host.userdata) : 0;
-                    finder.Start(hb, he);
+                    std::vector<ut::Region> regions{{hb, he}};
+                    if (host.main_base && host.main_size) regions.push_back({host.main_base, host.main_base + host.main_size});
+                    finder.Start(regions);
                     if (!finder.Scanning()) wait = kRescanWait;
                 }
             } else if (finder.Step(peek)) {
                 strikes = 0;
-                Log("stats found at " + Hex(finder.Base()));
+                Log("stats found at " + Hex(finder.Base()) + " slot " + std::to_string(ut::g_slot) + (ut::g_loose ? " loose" : ""));
+            } else if (!finder.Scanning()) {
+                wait = kRescanWait; // a pass just ended without a result: rest, then scan again (the game may not have its
+                                    // variables yet, e.g. on the title screen). v0.2/v0.3 re-armed this every tick and never rescanned.
             }
-            if (!finder.Found() && !finder.Scanning() && wait == 0) wait = kRescanWait;
-            char b[96];
-            std::snprintf(b, sizeof b, "searching pass %d cand %llu", finder.Passes(), (unsigned long long)finder.Candidates());
+            const ut::ScanDiag& dg = finder.Diag();   // where a failing scan fails, readable on the lower screen
+            char b[120];
+            std::snprintf(b, sizeof b, "scan p%d %s %lluMB rd%llu%% lv%llu best%d@%d", dg.pass, dg.loose ? "loose" : "strict",
+                          (unsigned long long)dg.mib, (unsigned long long)(dg.pages ? dg.readable * 100 / dg.pages : 0),
+                          (unsigned long long)dg.lv_hits, dg.best_stage, dg.best_slot);
             status = b;
             return;
         }
@@ -272,7 +279,8 @@ struct Module {
                 " menucoord_hdr=" + arr_raw);
         }
         char b[120];
-        std::snprintf(b, sizeof b, "ok int%d menu%d bat%d cur%d", int(interact), int(menuno), int(inbattle), int(cursor));
+        std::snprintf(b, sizeof b, "ok int%d menu%d bat%d cur%d s%d%s", int(interact), int(menuno), int(inbattle), int(cursor),
+                      int(ut::g_slot), ut::g_loose ? "L" : "");
         status = b;
     }
 
