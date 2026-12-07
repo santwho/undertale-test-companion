@@ -1,0 +1,52 @@
+name: Build Undertale companion
+on:
+  workflow_dispatch:
+    inputs:
+      eden_ref:
+        description: "igawa6/eden-duo branch or tag that provides the SDK headers (your Eden Duo version)"
+        default: "v1.4.1"
+  push:
+    paths: ["native/undertale/**", "packages/Undertale/**", ".github/workflows/build-undertale.yml"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Eden Duo SDK headers
+        run: |
+          REF="${{ github.event.inputs.eden_ref || 'v1.4.1' }}"
+          git clone --depth 1 --branch "$REF" https://github.com/igawa6/eden-duo.git eden-duo || {
+            echo "ref $REF not found; falling back to the default branch" | tee -a "$GITHUB_STEP_SUMMARY"
+            git clone --depth 1 https://github.com/igawa6/eden-duo.git eden-duo
+          }
+      - name: Record SDK version
+        run: |
+          echo "Eden Duo SDK ref: $(git -C eden-duo describe --tags --always) ($(git -C eden-duo rev-parse HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: stb_image.h
+        run: |
+          mkdir -p stb
+          if [ -f eden-duo/externals/stb/stb_image.h ]; then cp eden-duo/externals/stb/stb_image.h stb/; \
+          else curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o stb/stb_image.h; fi
+      - name: Configure (Android arm64)
+        run: |
+          sudo apt-get install -y ninja-build >/dev/null
+          cmake -S native/undertale -B build -G Ninja \
+            -DEDEN_SOURCE_ROOT="$PWD/eden-duo" -DSTB_INCLUDE_DIR="$PWD/stb" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release
+      - name: Build and strip
+        run: |
+          cmake --build build --parallel 4
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all build/010080B00AD66000.so
+          ls -l build/010080B00AD66000.so
+      - name: Package .dsmod.zip
+        run: |
+          python3 tools/build_dualscreen_package.py --package packages/Undertale \
+            --module android-arm64-v8a=build/010080B00AD66000.so \
+            --build-id 4FCC0B0A5B4C63F5 --min-runtime 20 --version 0.5.0 --output dist
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: undertale-dsmod
+          path: dist/*.dsmod.zip
