@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -43,13 +44,24 @@ public:
         uint32_t tpag = 0;
         std::vector<Glyph> glyphs;
     };
+    struct SpriteRec { // by position in the SPRT chunk (tiles refer to sprites by that index)
+        uint32_t tpag = 0;
+        int w = 0, h = 0;
+    };
+
+    // Why the last Open() failed ("" when it did not): shown on the companion's diagnostics.
+    const std::string& Error() const { return err_; }
+    void NoteError(std::string why) { err_ = std::move(why); }
 
     bool Open(ReadFn read, uint64_t size) {
         read_ = std::move(read);
         size_ = size;
         ready_ = false;
+        err_.clear();
         char head[8];
-        if (size < 16 || read_(0, head, 8) != 8 || std::memcmp(head, "FORM", 4) != 0) return false;
+        if (size < 16) return Fail("file too small (" + std::to_string(size) + ")");
+        if (read_(0, head, 8) != 8) return Fail("cannot read header");
+        if (std::memcmp(head, "FORM", 4) != 0) return Fail("not a FORM file");
         chunks_.clear();
         for (uint64_t pos = 8; pos + 8 <= size;) {
             char h[8];
@@ -60,14 +72,14 @@ public:
             pos += 8 + uint64_t(len);
         }
         for (const char* need : {"STRG", "SPRT", "FONT", "TPAG", "TXTR"})
-            if (!chunks_.count(need)) return false;
+            if (!chunks_.count(need)) return Fail(std::string("missing chunk ") + need);
         strg_ = Load("STRG");
         sprt_ = Load("SPRT");
         font_ = Load("FONT");
-        if (strg_.empty() || sprt_.empty() || font_.empty()) return false;
+        if (strg_.empty() || sprt_.empty() || font_.empty()) return Fail("cannot read chunks");
         IndexSprites();
         IndexFonts();
-        if (!ReadTextureTable()) return false;
+        if (!ReadTextureTable()) return Fail("bad texture table");
         ready_ = true;
         return true;
     }
@@ -88,156 +100,203 @@ public:
         if (it == fonts_.end()) return false;
         return Tpag(it->second.tpag, scale, false, w, h, rgba);
     }
-    // Text drawn with a game font into a fixed transparent canvas (cw x ch px), left/top aligned, at an
-    // integer glyph scale. The game's own glyph cells are copied from the font atlas, so the result looks
-    // exactly like the game's text and does not depend on the host's text renderer. ASCII only; any other
-    // byte draws '?'. Ink is whatever the atlas holds (white with alpha); tint it in the manifest.
-    bool TextImage(const std::string& font, int scale, int cw, int ch, const std::string& text,
-                   std::vector<uint8_t>& rgba) {
-        const auto it = fonts_.find(font);
-        if (it == fonts_.end() || scale < 1 || scale > 16 || cw < 1 || ch < 1 || cw > 4096 || ch > 4096) return false;
-        auto cached = atlas_cache_.find(font);
-        if (cached == atlas_cache_.end()) {
-            AtlasCopy a;
-            if (!Tpag(it->second.tpag, 1, false, a.w, a.h, a.px)) return false;
-            cached = atlas_cache_.emplace(font, std::move(a)).first;
+    // Index of an object by name (position in the OBJT chunk), -1 if absent. Reads only the name table.
+    int ObjectIndex(const std::string& name) {
+        const Chunk c = chunks_.at("OBJT");
+        uint32_t n = 0;
+        if (read_(c.off, &n, 4) != 4 || n == 0 || n > 20000) return -1;
+        std::vector<uint32_t> offs(n);
+        if (read_(c.off + 4, offs.data(), 4 * size_t(n)) != 4 * size_t(n)) return -1;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t np = 0;
+            if (read_(offs[i], &np, 4) != 4) continue;
+            if (Str(np) == name) return int(i);
         }
-        const AtlasCopy& atlas = cached->second;
-        const auto& by = GlyphIndex(font);
-        rgba.assign(size_t(cw) * size_t(ch) * 4, 0);
-        long pen = 0;
-        for (unsigned char c : text) {
-            auto g = by.find((c >= 32 && c <= 126) ? c : '?');
-            if (g == by.end()) continue;
-            const Glyph& gl = *g->second;
-            if (int(gl.x) + gl.w <= atlas.w && int(gl.y) + gl.h <= atlas.h) {
-                for (int y = 0; y < gl.h; ++y)
-                    for (int x = 0; x < gl.w; ++x) {
-                        const uint8_t* src = &atlas.px[(size_t(gl.y + y) * size_t(atlas.w) + size_t(gl.x + x)) * 4];
-                        if (src[3] == 0) continue;
-                        for (int j = 0; j < scale; ++j)
-                            for (int i = 0; i < scale; ++i) {
-                                const long px = pen + long(gl.offset + x) * scale + i, py = long(y) * scale + j;
-                                if (px < 0 || py < 0 || px >= cw || py >= ch) continue;
-                                std::memcpy(&rgba[(size_t(py) * size_t(cw) + size_t(px)) * 4], src, 4);
-                            }
+        return -1;
+    }
+
+    // A room drawn from its (legacy) tile layers and cropped to a vw x vh window centred on the room,
+    // then scaled by an integer factor. The window is centred on the room's save point when it has one (so
+    // the player can be drawn at the centre of the picture), otherwise on the room; anything outside the
+    // room is black.
+    // Only tiles are drawn (no objects/instances), which is how the game builds its map backgrounds.
+    // The whole room tiles on a canvas of the room own size (W x H, RGBA, black where nothing is drawn).
+    bool RenderRoom(int room, std::vector<uint8_t>& canvas_out, int& rw, int& rh, int& save_cx, int& save_cy) {
+        if (room_.empty()) room_ = Load("ROOM");
+        if (room_.size() < 8) return false;
+        const uint64_t base = chunks_.at("ROOM").off;
+        const auto at = [&](uint32_t abs) -> int64_t {
+            return (abs >= base && abs - base + 4 <= room_.size()) ? int64_t(abs - base) : -1;
+        };
+        const uint32_t count = U32(room_, 0);
+        if (room < 0 || uint32_t(room) >= count) return false;
+        const int64_t e = at(U32(room_, 4 + 4 * size_t(room)));
+        if (e < 0 || size_t(e) + 92 > room_.size()) return false;
+        const uint32_t W = U32(room_, size_t(e) + 8), H = U32(room_, size_t(e) + 12);
+        if (W == 0 || H == 0 || W > 4096 || H > 4096) return false;
+        rw = int(W);
+        rh = int(H);
+        const int64_t lp = at(U32(room_, size_t(e) + 88));
+        if (lp < 0) return false;
+        const uint32_t nl = U32(room_, size_t(lp));
+        if (nl > 256) return false;
+        struct Layer {
+            int32_t depth;
+            size_t off;
+        };
+        std::vector<Layer> layers;
+        for (uint32_t i = 0; i < nl; ++i) {
+            const int64_t l = at(U32(room_, size_t(lp) + 4 + 4 * size_t(i)));
+            if (l < 0 || size_t(l) + 40 > room_.size()) continue;
+            if (U32(room_, size_t(l) + 8) != 3) continue; // assets layer: holds the legacy tiles
+            layers.push_back({int32_t(U32(room_, size_t(l) + 12)), size_t(l)});
+        }
+        std::stable_sort(layers.begin(), layers.end(), [](const Layer& a, const Layer& b) { return a.depth > b.depth; });
+        std::vector<uint8_t>& canvas = canvas_out;
+        canvas.assign(size_t(W) * H * 4, 0);
+        for (size_t i = 0; i < canvas.size(); i += 4) canvas[i] = canvas[i + 1] = canvas[i + 2] = 0, canvas[i + 3] = 255;
+        for (const Layer& ly : layers) {
+            const int64_t lst = at(U32(room_, ly.off + 36));
+            if (lst < 0) continue;
+            const uint32_t nt = U32(room_, size_t(lst));
+            if (nt > 200000) continue;
+            for (uint32_t t = 0; t < nt; ++t) {
+                const int64_t tp = at(U32(room_, size_t(lst) + 4 + 4 * size_t(t)));
+                if (tp < 0 || size_t(tp) + 48 > room_.size()) continue;
+                const int32_t tx = int32_t(U32(room_, size_t(tp))), ty = int32_t(U32(room_, size_t(tp) + 4));
+                const uint32_t si = U32(room_, size_t(tp) + 8);
+                const int32_t sx = int32_t(U32(room_, size_t(tp) + 12)), sy = int32_t(U32(room_, size_t(tp) + 16));
+                const int32_t tw = int32_t(U32(room_, size_t(tp) + 20)), th = int32_t(U32(room_, size_t(tp) + 24));
+                float scx, scy;
+                std::memcpy(&scx, &room_[size_t(tp) + 36], 4);
+                std::memcpy(&scy, &room_[size_t(tp) + 40], 4);
+                if (tw <= 0 || th <= 0 || tw > 4096 || th > 4096) continue;
+                const Bound* b = BoundOf(si);
+                if (!b || b->px.empty()) continue;
+                const int dw = (scx == 1.0f) ? tw : std::max(1, int(float(tw) * std::abs(scx)));
+                const int dh = (scy == 1.0f) ? th : std::max(1, int(float(th) * std::abs(scy)));
+                for (int y = 0; y < dh; ++y) {
+                    const int cy = ty + y;
+                    if (cy < 0 || cy >= int(H)) continue;
+                    const int srcy = sy + (dh == th ? y : y * th / dh);
+                    if (srcy < 0 || srcy >= b->h) continue;
+                    for (int x = 0; x < dw; ++x) {
+                        const int cx = tx + x;
+                        if (cx < 0 || cx >= int(W)) continue;
+                        const int srcx = sx + (dw == tw ? x : x * tw / dw);
+                        if (srcx < 0 || srcx >= b->w) continue;
+                        const uint8_t* s = &b->px[(size_t(srcy) * size_t(b->w) + size_t(srcx)) * 4];
+                        const unsigned a = s[3];
+                        if (a == 0) continue;
+                        uint8_t* d = &canvas[(size_t(cy) * W + size_t(cx)) * 4];
+                        if (a == 255) {
+                            d[0] = s[0], d[1] = s[1], d[2] = s[2];
+                        } else {
+                            for (int c = 0; c < 3; ++c) d[c] = uint8_t((s[c] * a + d[c] * (255 - a) + 127) / 255);
+                        }
                     }
+                }
             }
-            pen += long(gl.shift) * scale;
         }
+        int cx_ = int(W) / 2, cy_ = int(H) / 2;
+        if (save_obj_ == -2) save_obj_ = ObjectIndex("obj_savepoint");
+        if (save_obj_ >= 0) {
+            const int64_t ol = at(U32(room_, size_t(e) + 48));
+            if (ol >= 0) {
+                const uint32_t no = U32(room_, size_t(ol));
+                for (uint32_t i = 0; i < no && i < 20000; ++i) {
+                    const int64_t ip = at(U32(room_, size_t(ol) + 4 + 4 * size_t(i)));
+                    if (ip < 0 || size_t(ip) + 16 > room_.size()) continue;
+                    if (int(U32(room_, size_t(ip) + 8)) == save_obj_) {
+                        cx_ = int(int32_t(U32(room_, size_t(ip)))) + 10; // the save point sprite is 20x20
+                        cy_ = int(int32_t(U32(room_, size_t(ip) + 4))) + 10;
+                        break;
+                    }
+                }
+            }
+        }
+        save_cx = cx_;
+        save_cy = cy_;
         return true;
     }
 
-    // A sprite frame placed bottom-centre on a fixed transparent canvas, so every frame of an animation (and
-    // different sprites) share one image size and a fixed manifest rect never stretches them.
-    bool SpriteOnCanvas(const std::string& name, size_t frame, int scale, int cw, int ch, std::vector<uint8_t>& rgba) {
-        int w = 0, h = 0;
-        std::vector<uint8_t> spr;
-        if (cw < 1 || ch < 1 || cw > 4096 || ch > 4096) return false;
-        if (!SpriteFrame(name, frame, scale, w, h, spr)) return false;
-        rgba.assign(size_t(cw) * size_t(ch) * 4, 0);
-        const int ox = (cw - w) / 2, oy = ch - h;
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) {
-                const int px = ox + x, py = oy + y;
-                if (px < 0 || py < 0 || px >= cw || py >= ch) continue;
-                std::memcpy(&rgba[(size_t(py) * size_t(cw) + size_t(px)) * 4], &spr[(size_t(y) * size_t(w) + size_t(x)) * 4], 4);
+    // The asset name of a room ("room_ruins1").
+    std::string RoomName(int room) {
+        if (room_.empty()) room_ = Load("ROOM");
+        if (room_.size() < 8 || room < 0 || uint32_t(room) >= U32(room_, 0)) return {};
+        const uint64_t base = chunks_.at("ROOM").off;
+        const uint32_t off = U32(room_, 4 + 4 * size_t(room));
+        if (off < base || off - base + 4 > room_.size()) return {};
+        return Str(U32(room_, size_t(off - base)));
+    }
+
+    bool RoomSize(int room, int& w, int& h) {
+        if (room_.empty()) room_ = Load("ROOM");
+        if (room_.size() < 8 || room < 0 || uint32_t(room) >= U32(room_, 0)) return false;
+        const uint64_t base = chunks_.at("ROOM").off;
+        const uint32_t off = U32(room_, 4 + 4 * size_t(room));
+        if (off < base || off - base + 16 > room_.size()) return false;
+        w = int(U32(room_, size_t(off - base) + 8));
+        h = int(U32(room_, size_t(off - base) + 12));
+        return w > 0 && h > 0;
+    }
+
+    // A room drawn, cropped to a vw x vh window centred on its save point (or its centre) and scaled by an
+    // integer factor. Anything outside the room is black.
+    bool RoomView(int room, int vw, int vh, int scale, int& out_w, int& out_h, std::vector<uint8_t>& out) {
+        if (scale < 1 || scale > 8 || vw < 1 || vh < 1 || vw > 1024 || vh > 1024) return false;
+        std::vector<uint8_t> canvas;
+        int W = 0, H = 0, cx_ = 0, cy_ = 0;
+        if (!RenderRoom(room, canvas, W, H, cx_, cy_)) return false;
+        const int x0 = cx_ - vw / 2, y0 = cy_ - vh / 2;
+        out_w = vw * scale;
+        out_h = vh * scale;
+        out.assign(size_t(out_w) * size_t(out_h) * 4, 0);
+        for (int oy = 0; oy < out_h; ++oy)
+            for (int ox = 0; ox < out_w; ++ox) {
+                const int cx = x0 + ox / scale, cy = y0 + oy / scale;
+                uint8_t* d = &out[(size_t(oy) * size_t(out_w) + size_t(ox)) * 4];
+                if (cx >= 0 && cy >= 0 && cx < W && cy < H)
+                    std::memcpy(d, &canvas[(size_t(cy) * size_t(W) + size_t(cx)) * 4], 4);
+                else
+                    d[3] = 255; // outside the room: black
             }
         return true;
     }
-    size_t FrameCount(const std::string& sprite) const {
-        const auto it = sprites_.find(sprite);
-        return it == sprites_.end() ? 0 : it->second.frames.size();
-    }
-    // Native bounding box of a sprite (the size SpriteFrame gives at scale 1).
-    bool SpriteSize(const std::string& sprite, int& w, int& h) {
-        std::vector<uint8_t> px;
-        return SpriteFrame(sprite, 0, 1, w, h, px);
-    }
 
-    // Width in pixels of `text` at an integer scale (sum of the glyph advances), for fitting text to a box.
-    int TextWidth(const std::string& font, int scale, const std::string& text) {
-        if (!fonts_.count(font)) return 0;
-        const auto& by = GlyphIndex(font);
-        long w = 0;
-        for (unsigned char c : text) {
-            auto g = by.find((c >= 32 && c <= 126) ? c : '?');
-            if (g != by.end()) w += long(g->second->shift) * scale;
-        }
-        return int(w);
+    // How a whole room is fitted into a frame of fw x fh pixels: one uniform scale (at most max_scale), centred.
+    struct MapFit {
+        double scale = 1;
+        int pad_x = 0, pad_y = 0, room_w = 0, room_h = 0;
+    };
+    static MapFit FitRoom(int room_w, int room_h, int fw, int fh, double max_scale) {
+        MapFit f;
+        f.room_w = room_w;
+        f.room_h = room_h;
+        f.scale = std::min({double(fw) / room_w, double(fh) / room_h, max_scale});
+        f.pad_x = int((fw - room_w * f.scale) / 2);
+        f.pad_y = int((fh - room_h * f.scale) / 2);
+        return f;
     }
-
-    // The game's own text. The Switch build keeps its English text as ds_map_add(map, key, value) calls in the
-    // script gml_Script_textdata_en (item names, phone contacts, room names, menu layouts...). Returns the pairs
-    // whose key starts with one of `prefixes`. Nothing of it is stored in the package: it is read from game.win.
-    bool LoadGameText(const std::vector<std::string>& prefixes, std::map<std::string, std::string>& out) {
-        out.clear();
-        const auto cit = chunks_.find("CODE");
-        if (cit == chunks_.end() || !read_) return false;
-        std::vector<uint8_t> tab(4);
-        if (!ReadRange(cit->second.off, tab)) return false;
-        const uint32_t n = U32(tab, 0);
-        if (n == 0 || n > 200000) return false;
-        tab.assign(4 + 4 * size_t(n), 0);
-        if (!ReadRange(cit->second.off, tab)) return false;
-        uint32_t lo = ~0u, hi = 0;
-        for (uint32_t i = 0; i < n; ++i) {
-            const uint32_t q = U32(tab, 4 + 4 * size_t(i));
-            lo = std::min(lo, q);
-            hi = std::max(hi, q);
-        }
-        if (lo > hi || hi - lo > (64u << 20)) return false;
-        std::vector<uint8_t> ents(size_t(hi - lo) + 20);
-        if (!ReadRange(lo, ents)) return false;
-        for (uint32_t i = 0; i < n; ++i) {
-            const uint32_t q = U32(tab, 4 + 4 * size_t(i));
-            if (q < lo || q - lo + 20 > ents.size()) continue;
-            const size_t e = q - lo;
-            if (Str(U32(ents, e)) != "gml_Script_textdata_en") continue;
-            const uint32_t len = U32(ents, e + 4);
-            const int64_t start = int64_t(q) + 12 + int32_t(U32(ents, e + 12));
-            if (len < 40 || len > (32u << 20) || start < 0) return false;
-            std::vector<uint8_t> code(len);
-            if (!ReadRange(uint64_t(start), code)) return false;
-            const auto push_s = [](uint32_t w) { return (w >> 24) == 0xC0 && ((w >> 16) & 15) == 6; };
-            const size_t nw = len / 4;
-            const uint32_t nstr = U32(strg_, 0);
-            const auto str_at = [&](uint32_t idx) { return idx < nstr ? Str(U32(strg_, 4 + 4 * size_t(idx)) + 4) : std::string(); };
-            // push.s value; conv; push.s key; conv; pushglb map; call  (ds_map_add)
-            for (size_t w = 0; w + 10 <= nw; ++w) {
-                if (!push_s(U32(code, 4 * w)) || (U32(code, 4 * (w + 2)) >> 24) != 0x07 || !push_s(U32(code, 4 * (w + 3))) ||
-                    (U32(code, 4 * (w + 5)) >> 24) != 0x07 || (U32(code, 4 * (w + 6)) >> 24) != 0xC2 ||
-                    (U32(code, 4 * (w + 8)) >> 24) != 0xD9)
-                    continue;
-                const std::string key = str_at(U32(code, 4 * (w + 4)));
-                bool want = false;
-                for (const auto& pf : prefixes) want = want || key.rfind(pf, 0) == 0;
-                if (want && !out.count(key)) out[key] = str_at(U32(code, 4 * (w + 1)));
+    // The whole room fitted into the frame (nearest-neighbour, black around it): the map picture.
+    bool MapImage(int room, int fw, int fh, double max_scale, MapFit& fit, std::vector<uint8_t>& out) {
+        if (fw < 16 || fh < 16 || fw > 2048 || fh > 2048) return false;
+        std::vector<uint8_t> canvas;
+        int W = 0, H = 0, cx_ = 0, cy_ = 0;
+        if (!RenderRoom(room, canvas, W, H, cx_, cy_)) return false;
+        fit = FitRoom(W, H, fw, fh, max_scale);
+        out.assign(size_t(fw) * size_t(fh) * 4, 0);
+        for (int oy = 0; oy < fh; ++oy)
+            for (int ox = 0; ox < fw; ++ox) {
+                uint8_t* d = &out[(size_t(oy) * size_t(fw) + size_t(ox)) * 4];
+                const double sx = (ox - fit.pad_x) / fit.scale, sy = (oy - fit.pad_y) / fit.scale;
+                if (sx >= 0 && sy >= 0 && sx < W && sy < H)
+                    std::memcpy(d, &canvas[(size_t(int(sy)) * size_t(W) + size_t(int(sx))) * 4], 4);
+                else
+                    d[3] = 255;
             }
-            return !out.empty();
-        }
-        return false;
-    }
-
-    // Room asset names by room index ("room_ruins12A" at 18, ...), in the order of the ROOM chunk.
-    bool LoadRoomNames(std::vector<std::string>& out) {
-        out.clear();
-        const auto it = chunks_.find("ROOM");
-        if (it == chunks_.end() || !read_) return false;
-        std::vector<uint8_t> tab(4);
-        if (!ReadRange(it->second.off, tab)) return false;
-        const uint32_t n = U32(tab, 0);
-        if (n == 0 || n > 100000) return false;
-        tab.assign(4 + 4 * size_t(n), 0);
-        if (!ReadRange(it->second.off, tab)) return false;
-        for (uint32_t i = 0; i < n; ++i) {
-            std::vector<uint8_t> head(4);
-            if (!ReadRange(U32(tab, 4 + 4 * size_t(i)), head)) return false;
-            out.push_back(Str(U32(head, 0)));
-        }
         return true;
     }
-
     // "VAFN" metrics for the host's font hook: u16 line_height, u16 first, u16 count, then per glyph
     // u16 x,y,w,h, s16 bearing_x, bearing_y, u16 advance. Codepoints without a glyph are empty.
     bool Vafn(const std::string& name, uint16_t first, uint16_t last, std::vector<uint8_t>& out) const {
@@ -275,10 +334,20 @@ private:
         int w = 0, h = 0;
         std::vector<uint8_t> px;
     };
+    struct Bound { // a sprite's first frame on its full bounding box (what a tile's source rectangle is cut from)
+        int w = 0, h = 0;
+        std::vector<uint8_t> px;
+    };
+
+    bool Fail(std::string why) {
+        err_ = std::move(why);
+        return false;
+    }
 
     ReadFn read_;
     uint64_t size_ = 0;
     bool ready_ = false;
+    std::string err_;
     std::map<std::string, Chunk> chunks_;
     std::vector<uint8_t> strg_, sprt_, font_;
     std::map<std::string, Sprite> sprites_;
@@ -286,28 +355,11 @@ private:
     std::vector<uint64_t> png_off_;
     std::vector<uint64_t> png_end_;
     std::map<int, Tex> tex_cache_;
-    struct AtlasCopy {
-        int w = 0, h = 0;
-        std::vector<uint8_t> px;
-    };
-    std::map<std::string, AtlasCopy> atlas_cache_;
+    std::vector<SpriteRec> sprite_list_;
+    std::vector<uint8_t> room_;
+    std::map<uint32_t, Bound> bound_cache_;
+    int save_obj_ = -2; // -2 = not looked up yet, -1 = no such object
 
-    bool ReadRange(uint64_t off, std::vector<uint8_t>& b) const {
-        size_t got = 0;
-        while (got < b.size()) {
-            const size_t n = read_(off + got, b.data() + got, std::min<size_t>(b.size() - got, 16u << 20));
-            if (n == 0) return false;
-            got += n;
-        }
-        return true;
-    }
-    const std::map<uint16_t, const Glyph*>& GlyphIndex(const std::string& font) {
-        auto& by = glyph_idx_[font];
-        if (by.empty())
-            for (const auto& g : fonts_.at(font).glyphs) by[g.ch] = &g;
-        return by;
-    }
-    std::map<std::string, std::map<uint16_t, const Glyph*>> glyph_idx_;
     std::vector<uint8_t> Load(const char* tag) const {
         const Chunk c = chunks_.at(tag);
         std::vector<uint8_t> b(c.size);
@@ -345,6 +397,7 @@ private:
     }
     void IndexSprites() {
         const uint32_t n = U32(sprt_, 0);
+        sprite_list_.assign(n < 100000 ? n : 0, SpriteRec{});
         for (uint32_t i = 0; i < n && 4 + 4 * size_t(i) + 4 <= sprt_.size(); ++i) {
             const uint32_t eo = U32(sprt_, 4 + 4 * size_t(i));
             const uint64_t base = chunks_.at("SPRT").off;
@@ -352,6 +405,11 @@ private:
             const size_t e = size_t(eo - base);
             const uint32_t cnt = U32(sprt_, e + 76);
             if (cnt > 4000 || e + 80 + 4 * size_t(cnt) > sprt_.size()) continue;
+            if (i < sprite_list_.size() && cnt > 0) {
+                sprite_list_[i].tpag = U32(sprt_, e + 80);
+                sprite_list_[i].w = int(U32(sprt_, e + 4));
+                sprite_list_[i].h = int(U32(sprt_, e + 8));
+            }
             Sprite s;
             s.w = int(U32(sprt_, e + 4));
             s.h = int(U32(sprt_, e + 8));
@@ -426,13 +484,36 @@ private:
         int w = 0, h = 0, comp = 0;
         unsigned char* px = stbi_load_from_memory(png.data(), int(png.size()), &w, &h, &comp, 4);
         if (!px) return nullptr;
-        if (tex_cache_.size() >= 3) tex_cache_.erase(tex_cache_.begin()); // pages are up to 8 MB each
+        if (tex_cache_.size() >= 6) tex_cache_.erase(tex_cache_.begin()); // pages are up to 8 MB each
         Tex t;
         t.w = w;
         t.h = h;
         t.px.assign(px, px + size_t(w) * size_t(h) * 4);
         stbi_image_free(px);
         return &(tex_cache_[id] = std::move(t));
+    }
+    const Bound* BoundOf(uint32_t sprite) {
+        const auto hit = bound_cache_.find(sprite);
+        if (hit != bound_cache_.end()) return &hit->second;
+        Bound b;
+        if (sprite < sprite_list_.size() && sprite_list_[sprite].tpag) {
+            const SpriteRec& r = sprite_list_[sprite];
+            uint16_t t[11];
+            if (read_(r.tpag, t, 22) == 22 && t[2] > 0 && t[3] > 0) {
+                const Tex* tex = Texture(t[10]);
+                if (tex && t[0] + t[2] <= tex->w && t[1] + t[3] <= tex->h) {
+                    b.w = std::max<int>({r.w, t[8], t[4] + t[2]});
+                    b.h = std::max<int>({r.h, t[9], t[5] + t[3]});
+                    if (b.w > 0 && b.h > 0 && b.w <= 4096 && b.h <= 4096) {
+                        b.px.assign(size_t(b.w) * size_t(b.h) * 4, 0);
+                        for (int y = 0; y < t[3]; ++y)
+                            std::memcpy(&b.px[(size_t(t[5] + y) * size_t(b.w) + size_t(t[4])) * 4],
+                                        &tex->px[(size_t(t[1] + y) * size_t(tex->w) + size_t(t[0])) * 4], size_t(t[2]) * 4);
+                    }
+                }
+            }
+        }
+        return &(bound_cache_[sprite] = std::move(b));
     }
     bool Tpag(uint32_t ptr, int scale, bool on_bounds, int& out_w, int& out_h, std::vector<uint8_t>& out) {
         uint16_t t[11];

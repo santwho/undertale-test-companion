@@ -22,9 +22,11 @@ if(NOT EXISTS "${STB_INCLUDE_DIR}/stb_image.h")
     message(FATAL_ERROR "Set -DSTB_INCLUDE_DIR=<dir with stb_image.h>")
 endif()
 
-add_library(dsmod-undertale SHARED 010080B00AD66000.cpp ut_gm.h ut_scan.h)
+add_library(dsmod-undertale SHARED 010080B00AD66000.cpp ut_gm.h ut_scan.h ut_rooms.h ut_soul.h)
 target_compile_features(dsmod-undertale PRIVATE cxx_std_20)
 target_include_directories(dsmod-undertale PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${EDEN_SOURCE_ROOT}/src" "${STB_INCLUDE_DIR}")
+target_compile_options(dsmod-undertale PRIVATE "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=." "-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=." -g0)
+target_compile_definitions(dsmod-undertale PRIVATE NDEBUG)
 set_target_properties(dsmod-undertale PROPERTIES
     PREFIX ""
     OUTPUT_NAME "010080B00AD66000"
@@ -38,5 +40,6 @@ if(UNIX AND NOT APPLE)
     set_property(TARGET dsmod-undertale APPEND PROPERTY LINK_DEPENDS "${script_file}")
 endif()
 if(ANDROID)
-    target_link_options(dsmod-undertale PRIVATE "-Wl,--exclude-libs,ALL")
+    # 16 KiB ELF alignment, like the Deltarune companion: Android 15+ devices with 16 KiB pages refuse 4 KiB-aligned libraries
+    target_link_options(dsmod-undertale PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 endif()
