@@ -47,6 +47,7 @@ inline int StatOrder(int id) {
     case var::kGold: return 16;
     case var::kXp: return 17;
     case var::kLv: return 18;
+    case var::kCharname: return 20;
     }
     return -1;
 }
@@ -111,6 +112,27 @@ inline bool ValidateSlots(const PeekFn& peek, const Slots& sl, Stats* out = null
     return true;
 }
 
+inline std::string ReadText(const PeekFn& peek, uint64_t addr, int max = 24);
+
+// How strongly a stats block says "a game is in progress" and not "the game has just started and holds its
+// defaults" (lv 1, hp 20/20, everything else 0 — the state at the title screen, which a few unrelated places in
+// memory can also look like). Counts what a real save changes, and a valid non-empty player name.
+inline int Evidence(const PeekFn& peek, const Slots& sl, const Stats& s) {
+    int e = 0;
+    e += s.lv > 1 ? 1 : 0;
+    e += s.xp > 0 ? 1 : 0;
+    e += s.gold > 0 ? 1 : 0;
+    e += (s.at > 0 || s.df > 0) ? 1 : 0;
+    e += s.hp != s.maxhp ? 1 : 0;
+    const std::string name = ReadText(peek, sl.Get(var::kCharname));
+    bool printable = !name.empty() && name.size() <= 20;
+    for (const unsigned char c : name)
+        if (c < 0x20 || c == 0x7F) printable = false;
+    if (printable) e += 3;
+    return e;
+}
+constexpr int kMinEvidence = 2;
+
 // A memory layout the stats might be in.
 struct Layout {
     int stride;     // bytes between neighbouring variables
@@ -125,7 +147,7 @@ inline const std::vector<Layout>& Layouts() {
 // Build the slots of a layout around the address of lv's value, `anchor`.
 inline bool SlotsFor(const Layout& l, uint64_t anchor, Slots& sl) {
     sl.Clear();
-    static const int ids[] = {var::kHp, var::kMaxHp, var::kAt, var::kDf, var::kGold, var::kXp, var::kLv};
+    static const int ids[] = {var::kHp, var::kMaxHp, var::kAt, var::kDf, var::kGold, var::kXp, var::kLv, var::kCharname};
     const int64_t s = l.stride;
     for (const int id : ids) {
         const int64_t d = l.by_order ? s * (StatOrder(id) - StatOrder(var::kLv)) : s * (id - var::kLv);
@@ -160,8 +182,6 @@ struct Title {
     double minutes = 0, seconds = 0, roome = 0, love = 0;
     std::string name;
 };
-
-inline std::string ReadText(const PeekFn& peek, uint64_t addr, int max = 24);
 
 // slots of the five variables for a given stride (consecutive ids = consecutive creation order)
 inline void TitleSlotsFor(int stride, uint64_t love_addr, Slots& sl) {
@@ -242,8 +262,11 @@ public:
                     if (!found_) {
                         for (const Layout& l : Layouts()) {
                             Slots sl;
-                            if (ValidateLayout(peek, l, y, sl)) {
+                            Stats st;
+                            if (ValidateLayout(peek, l, y, sl, &st) && Evidence(peek, sl, st) >= kMinEvidence) {
                                 found_ = true;
+                                // the player name was a guess in the node layouts: keep it only if it holds a name
+                                if (l.by_order && ReadText(peek, sl.Get(var::kCharname)).empty()) sl.at.erase(var::kCharname);
                                 slots_ = sl;
                                 anchor_ = y;
                                 layout_name_ = l.Name();

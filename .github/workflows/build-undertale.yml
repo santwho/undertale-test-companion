@@ -44,7 +44,7 @@ jobs:
         run: |
           python3 tools/build_dualscreen_package.py --package packages/Undertale \
             --module android-arm64-v8a=build/010080B00AD66000.so \
-            --build-id 4FCC0B0A5B4C63F5 --min-runtime 20 --version 0.5.0 --output dist
+            --build-id 4FCC0B0A5B4C63F5 --min-runtime 20 --version 0.6.0 --output dist
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:

@@ -360,15 +360,24 @@ private:
     std::map<uint32_t, Bound> bound_cache_;
     int save_obj_ = -2; // -2 = not looked up yet, -1 = no such object
 
+    // Reads in pieces: a host may refuse (return 0 for) one big request, so the piece shrinks when a read fails.
+    size_t ReadAll(uint64_t off, void* dst, size_t n) const {
+        size_t step = size_t(1) << 18, got = 0;
+        while (got < n) {
+            const size_t r = read_(off + got, static_cast<uint8_t*>(dst) + got, std::min(n - got, step));
+            if (r == 0) {
+                if (step <= 4096) break;
+                step >>= 2;
+                continue;
+            }
+            got += r;
+        }
+        return got;
+    }
     std::vector<uint8_t> Load(const char* tag) const {
         const Chunk c = chunks_.at(tag);
         std::vector<uint8_t> b(c.size);
-        size_t got = 0;
-        while (got < b.size()) {
-            const size_t n = read_(c.off + got, b.data() + got, std::min<size_t>(b.size() - got, 16u << 20));
-            if (n == 0) return {};
-            got += n;
-        }
+        if (ReadAll(c.off, b.data(), b.size()) != b.size()) return {};
         return b;
     }
     static uint32_t U32(const std::vector<uint8_t>& b, size_t at) {
@@ -475,12 +484,7 @@ private:
         const auto hit = tex_cache_.find(id);
         if (hit != tex_cache_.end()) return &hit->second;
         std::vector<uint8_t> png(size_t(png_end_[size_t(id)] - png_off_[size_t(id)]));
-        size_t got = 0;
-        while (got < png.size()) {
-            const size_t n = read_(png_off_[size_t(id)] + got, png.data() + got, std::min<size_t>(png.size() - got, 16u << 20));
-            if (n == 0) return nullptr;
-            got += n;
-        }
+        if (ReadAll(png_off_[size_t(id)], png.data(), png.size()) != png.size()) return nullptr;
         int w = 0, h = 0, comp = 0;
         unsigned char* px = stbi_load_from_memory(png.data(), int(png.size()), &w, &h, &comp, 4);
         if (!px) return nullptr;

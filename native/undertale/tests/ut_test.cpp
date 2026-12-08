@@ -30,8 +30,11 @@ static const uint8_t* PeekHeap(void*, uint64_t a, size_t n) {
 }
 static uint64_t HeapBegin(void*) { return kHeapBase; }
 static uint64_t HeapEnd(void*) { return kHeapBase + g_heap.size(); }
+static std::string g_name = "game.win";
+static size_t g_cap = ~size_t(0); // a host that refuses one big read
 static size_t Romfs(void*, const char* path, uint64_t off, void* dst, size_t n) {
-    if (std::string(path) != "game.win") return 0;
+    if (std::string(path) != g_name) return 0;
+    if (dst && n > g_cap) return 0;
     std::ifstream f(g_win, std::ios::binary | std::ios::ate);
     if (!f) return 0;
     const uint64_t size = uint64_t(f.tellg());
@@ -597,30 +600,30 @@ int main(int argc, char** argv) {
         std::printf("MAP6 %u %u %016llx\n", img.w, img.h, (unsigned long long)fnv(img.px));
         // the game's menu opens: OPTIONS mirrors it, with the item list and the cursors
         PutReal(G, ut::var::kInteract, 5);
-        for (int i = 0; i < 3; ++i) mod->tick(inst, &h);
+        for (int i = 0; i < 20; ++i) for (int i_ = 0; i_ < 20; ++i_) mod->tick(inst, &h);
         CHECK(g_i["page.show"] == 4 && g_i["ut_tab"] == 2);
         CHECK(g_t["ut_item0"] == "Butterscotch Pie" && g_t["ut_item1"] == "Face Steak" && g_t["ut_item2"].empty());
         CHECK(g_t["ut_phone0"] == "Toriel" && g_t["ut_phone1"] == "Papyrus");
         CHECK(g_i["ut_sec_item"] == 1 && g_i["ut_sec_stat"] == 0 && g_i["ut_icur1"] == 1 && g_i["ut_icur0"] == 0 && g_i["ut_pcur2"] == 1);
         // the MAP button wins while the menu stays open; opening the menu again goes back to OPTIONS
         CHECK(ext->on_action(inst, "tab.map", 0) == EDEN_DSMOD_TRUE);
-        mod->tick(inst, &h);
+        for (int i_ = 0; i_ < 20; ++i_) mod->tick(inst, &h);
         CHECK(g_i["page.show"] == 3);
         PutReal(G, ut::var::kInteract, 0);
-        mod->tick(inst, &h);
+        for (int i_ = 0; i_ < 20; ++i_) mod->tick(inst, &h);
         CHECK(g_i["page.show"] == 3);
         CHECK(ext->on_action(inst, "tab.options", 0) == EDEN_DSMOD_TRUE);
-        mod->tick(inst, &h);
+        for (int i_ = 0; i_ < 20; ++i_) mod->tick(inst, &h);
         CHECK(g_i["page.show"] == 4);
         CHECK(ext->on_action(inst, "tab.map", 0) == EDEN_DSMOD_TRUE);
         PutReal(G, ut::var::kInteract, 5);
-        mod->tick(inst, &h);
+        for (int i_ = 0; i_ < 20; ++i_) mod->tick(inst, &h);
         CHECK(g_i["page.show"] == 4); // opened again: auto, not the old MAP choice
         CHECK(ext->on_action(inst, "no.such.action", 0) == EDEN_DSMOD_FALSE);
         // a fight: page 5; a new room: a new map
         PutReal(G, ut::var::kInteract, 0);
         PutReal(G, ut::var::kInbattle, 1);
-        mod->tick(inst, &h);
+        for (int i_ = 0; i_ < 20; ++i_) mod->tick(inst, &h);
         CHECK(g_i["page.show"] == 5);
         PutReal(G, ut::var::kInbattle, 0);
         PutReal(G, ut::var::kCurrentRoom, 12); // room_ruins7
@@ -646,10 +649,79 @@ int main(int argc, char** argv) {
         Randomize(21);
         inst = mod->create(&h, "");
         g_i.clear();
-        for (int i = 0; i < 100; ++i) mod->tick(inst, &h);
+        for (int i = 0; i < 100; ++i) for (int i_ = 0; i_ < 20; ++i_) mod->tick(inst, &h);
         CHECK(g_i["page.show"] == 1 && g_i["module_error"] == 0);
         mod->destroy(inst);
         std::puts("pages ok");
+    }
+    // ---- H. what your photos showed ----
+    {
+        // H1: at the title the game's variables already exist holding their DEFAULTS (lv 1, hp 20/20, zeros) and
+        // the continue screen shows the save. That must be the CONTINUE page, not "in game"; once a save is loaded
+        // (stats change, the room is past the intro) it must switch.
+        g_heap.assign(24u << 20, 0);
+        Randomize(30);
+        const uint64_t G = kHeapBase + 0x800040, TB = kHeapBase + 0x400020;
+        PutReal(G, ut::var::kLv, 1); PutReal(G, ut::var::kMaxHp, 20); PutReal(G, ut::var::kHp, 20); PutReal(G, ut::var::kXp, 0);
+        PutReal(G, ut::var::kGold, 0); PutReal(G, ut::var::kAt, 0); PutReal(G, ut::var::kDf, 0); PutReal(G, ut::var::kKills, 0);
+        PutReal(G, ut::var::kCurrentRoom, 0); // no room yet
+        PlantTitle(TB, 5, 25, 6, 1, "USER");
+        h = Host();
+        inst = mod->create(&h, "");
+        g_i.clear(); g_t.clear();
+        for (int i = 0; i < 400; ++i) mod->tick(inst, &h);
+        std::printf("title+defaults: found=%lld page=%lld view_title=%lld | %s\n", (long long)g_i["ut_found"], (long long)g_i["page.show"], (long long)g_i["ut_v_title"], g_t["ut_status"].c_str());
+        CHECK(g_i["ut_found"] == 0 && g_i["page.show"] == 2 && g_i["ut_v_title"] == 1);
+        // Continue: the save is loaded into the same variables
+        PlantGlobals(G, false, 0);
+        PutReal(G, ut::var::kCurrentRoom, 6);
+        for (int i = 0; i < 400 && g_i["page.show"] != 3; ++i) mod->tick(inst, &h);
+        std::printf("after Continue: found=%lld page=%lld lv=%lld\n", (long long)g_i["ut_found"], (long long)g_i["page.show"], (long long)g_i["ut_lv"]);
+        CHECK(g_i["ut_found"] == 1 && g_i["page.show"] == 3 && g_i["ut_lv"] == 3);
+        mod->destroy(inst);
+
+        // H2: game.win is not readable when the module starts and appears later: the epoch changes, which is what
+        // makes the host ask again for the font and the images it was refused before
+        g_heap.assign(2u << 20, 0);
+        h = Host();
+        const std::string good = g_win;
+        g_win = "/nonexistent/game.win";
+        inst = mod->create(&h, "");
+        g_i.clear();
+        for (int i = 0; i < 200; ++i) mod->tick(inst, &h);
+        CHECK(g_i["ut_gm_ok"] == 0 && g_i["__font_epoch"] == 0 && g_i["ut_ep10"] == 0);
+        g_win = good;
+        for (int i = 0; i < 130; ++i) mod->tick(inst, &h);
+        std::printf("late game.win: gm_ok=%lld font_epoch=%lld ep10=%lld room_k=%lld\n", (long long)g_i["ut_gm_ok"], (long long)g_i["__font_epoch"], (long long)g_i["ut_ep10"], (long long)g_i["ut_room_k"]);
+        CHECK(g_i["ut_gm_ok"] == 1 && g_i["__font_epoch"] == 1 && g_i["ut_ep10"] == 10 && g_i["ut_room_k"] / 1000 == 1);
+        // keys that carry the epoch still resolve: frame = key % 10, room = key % 1000
+        img = {};
+        CHECK(ext->load_image(inst, &h, "module:ut:spr:spr_heart:10:11", &img, sink) && img.w == 176);
+        CHECK(ext->load_image(inst, &h, "module:ut:spr:spr_maincharad:13:8", &img, sink) && img.w == 160 && img.h == 240);
+        CHECK(ext->load_image(inst, &h, "module:ut:room:1006:4", &img, sink) && img.w == 1240);
+        CHECK(ext->load_image(inst, &h, "module:ut:map:1006", &img, sink) && img.w == 1108);
+        mod->destroy(inst);
+
+        // H3: a host that refuses big reads (returns 0 above a size) still works: the reader shrinks its pieces
+        g_cap = 100000;
+        inst = mod->create(&h, "");
+        g_i.clear();
+        for (int i = 0; i < 20; ++i) mod->tick(inst, &h);
+        img = {};
+        CHECK(g_i["ut_gm_ok"] == 1 && ext->load_image(inst, &h, "module:ut:atlas:fnt_main:1", &img, sink) && img.w == 256 && fnv(img.px) == 0x6caaa3a4d8009ea3ULL);
+        std::puts("small-read host ok");
+        mod->destroy(inst);
+        g_cap = ~size_t(0);
+
+        // H4: another name for the data file
+        g_name = "romfs/game.win";
+        inst = mod->create(&h, "");
+        g_i.clear();
+        for (int i = 0; i < 20; ++i) mod->tick(inst, &h);
+        CHECK(g_i["ut_gm_ok"] == 1);
+        std::puts("alternative file name ok");
+        mod->destroy(inst);
+        g_name = "game.win";
     }
     std::puts("ALL TESTS PASSED");
     return 0;

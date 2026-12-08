@@ -78,7 +78,10 @@ struct Module {
     std::string game_diag = "game.win: not tried";
     std::string image_diag = "none requested";
     std::atomic<bool> game_ok{false};
+    std::atomic<int> gm_epoch{0}; // 0 until game.win is readable, then 1: makes the host ask again for the font and images
+    std::string game_path;        // the romfs name that worked
     u64 game_tries = 0;
+    int shown_page = 0, pending_page = 0, pending_ticks = 0;
     double next_xp = 0;
     // EXPERIMENT: fight box + soul
     // MAP / OPTIONS pages
@@ -142,12 +145,20 @@ struct Module {
 
     // Opens game.win now and then (not every tick) so the diagnostics show whether the romfs is readable,
     // before any image is requested. Runs on the tick thread; the open itself is a few MB of reads.
+    // A failed picture request is only repeated for ~20 s and then dropped, and the game's romfs can become
+    // readable later than that. So the keys of every picture, and the font epoch, carry this number: it changes
+    // when game.win turns readable, which makes the host ask again.
+    void MarkGameReady() {
+        if (!game_ok.exchange(true)) ++gm_epoch;
+    }
+
     void TryOpenGame() {
-        if (game_ok.load() || (ticks != 5 && ticks % 600 != 0)) return;
+        // until it opens: every 2 s for the first minute, then every 10 s
+        if (game_ok.load() || !(ticks == 5 || (ticks < 3600 ? ticks % 120 == 0 : ticks % 600 == 0))) return;
         std::scoped_lock lock{gm_mutex};
         ++game_tries;
         if (OpenGame(nullptr)) {
-            game_ok = true;
+            MarkGameReady();
             player_obj = gm.ObjectIndex("obj_mainchara");
             player.Configure(ut::TrackerConfig{player_obj, 0, false, 12.0, 24.0});
             SetGameDiag("game.win ok " + std::to_string(gm.Sprites().size()) + " sprites");
@@ -269,14 +280,28 @@ struct Module {
     }
 
     void UpdateView() {
-        view = has ? 2 : (title_has ? 1 : 0);
+        // "Playing" needs stats that look like a real save AND a room past the intro: the game's variables exist
+        // from the moment it starts, holding their defaults, long before a save is loaded.
+        const bool room_ok = room_now < 0 || room_now >= 4 || in_battle; // rooms 0..3 are start / intro / title
+        view = (has && room_ok) ? 2 : (title_has ? 1 : 0);
         love = view == 2 ? stats.lv : view == 1 ? title.love : 0;
         const int open = has && int(interact) == kMenuInteract ? 1 : 0;
         if (open && !last_open) tab_pref = 0; // opening the game menu always shows its mirror
         last_open = open;
         const int pref = tab_pref.load();
         const bool options = pref == 2 || (pref == 0 && open);
-        page = view == 0 ? 1 : view == 1 ? 2 : in_battle ? 5 : options ? 4 : 3;
+        const int want = view == 0 ? 1 : view == 1 ? 2 : in_battle ? 5 : options ? 4 : 3;
+        // a short debounce so the page does not flicker while the state settles (the first page is immediate)
+        if (shown_page == 0) {
+            shown_page = want;
+        } else if (want == shown_page) {
+            pending_page = 0;
+        } else {
+            if (want == pending_page) ++pending_ticks;
+            else pending_page = want, pending_ticks = 1;
+            if (pending_ticks >= 12) shown_page = want, pending_page = 0;
+        }
+        page = shown_page;
         // Frisk walks while LOVE < 10, stands still from LOVE 10, and is Chara from LOVE 19
         walk = (view == 0 || love >= 10) ? 0 : int((ticks / 10) % 4);
     }
@@ -395,6 +420,11 @@ struct Module {
         h->publish_text(h->userdata, "ut_status", status.c_str());
         i("ut_alive", 1);
         i("page.show", page);
+        i("__font_epoch", gm_epoch.load());
+        i("ut_ep10", gm_epoch.load() * 10);
+        i("ut_walk_k", gm_epoch.load() * 10 + walk);
+        i("ut_room_k", (title_has ? int(title.roome) : 0) + 1000 * gm_epoch.load());
+        i("ut_map_k", (map_fit_ok ? map_room : 0) + 1000 * gm_epoch.load());
         i("ut_tab", page == 4 ? 2 : 1);
         i("ut_map_room", map_fit_ok ? map_room : -1);
         i("ut_map_serial", map_serial);
@@ -418,8 +448,8 @@ struct Module {
         i("ut_sec_item", int(mc[0]) == 0 ? 1 : 0);
         i("ut_sec_stat", int(mc[0]) == 1 ? 1 : 0);
         i("ut_sec_cell", int(mc[0]) == 2 ? 1 : 0);
-        i("module_error", game_tries >= 3 && !game_ok.load() ? 1 : 0);
-        h->publish_text(h->userdata, "module_error_message", game_tries >= 3 && !game_ok.load() ? game_diag.c_str() : "");
+        i("module_error", game_tries >= 8 && !game_ok.load() ? 1 : 0);
+        h->publish_text(h->userdata, "module_error_message", game_tries >= 8 && !game_ok.load() ? game_diag.c_str() : "");
         i("ut_v_game", view == 2 && !in_battle ? 1 : 0);
         i("ut_v_battle", view == 2 && in_battle ? 1 : 0);
         i("ut_box_serial", box_serial);
@@ -493,14 +523,30 @@ struct Module {
             gm.NoteError("host has no read_romfs");
             return false;
         }
-        const size_t total = hh.read_romfs(hh.userdata, "game.win", 0, nullptr, 0);
-        if (total < 64) {
-            gm.NoteError("romfs game.win size=" + std::to_string(total));
+        // The name of the data file differs between exports of GameMaker games; the first one that starts
+        // with the "FORM" marker is used (same list as the VA-11 companion plus the usual Undertale one).
+        static const char* const kNames[] = {"game.win", "data.win", "game.unx", "game.droid", "game.ios", "game.dat",
+                                             "assets/game.win", "romfs/game.win", "romfs:/game.win", "/game.win", "Game.win"};
+        std::string path, sizes;
+        size_t total = 0;
+        for (const char* name : kNames) {
+            const size_t n = hh.read_romfs(hh.userdata, name, 0, nullptr, 0);
+            if (sizes.size() < 60) sizes += std::string(name) + "=" + std::to_string(n) + " ";
+            if (n < 64) continue;
+            char magic[4] = {};
+            if (hh.read_romfs(hh.userdata, name, 0, magic, 4) == 4 && std::memcmp(magic, "FORM", 4) == 0) {
+                path = name;
+                total = n;
+                break;
+            }
+        }
+        if (path.empty()) {
+            gm.NoteError("no data file in romfs: " + sizes);
             return false;
         }
+        game_path = path;
         const EdenDsmodHostApi copy = hh;
-        return gm.Open(
-            [copy](u64 off, void* dst, size_t n) { return copy.read_romfs(copy.userdata, "game.win", off, dst, n); }, total);
+        return gm.Open([copy, path](u64 off, void* dst, size_t n) { return copy.read_romfs(copy.userdata, path.c_str(), off, dst, n); }, total);
     }
 
     // module:ut:spr:<sprite>[:<frame>[:<scale>]]   module:ut:atlas:<font>[:<scale>]
@@ -524,18 +570,18 @@ struct Module {
             SetImageDiag("img " + what + " FAIL: game.win " + (gm.Error().empty() ? std::string("unreadable") : gm.Error()));
             return false;
         }
-        game_ok = true;
+        MarkGameReady();
         int w = 0, ht = 0;
         std::vector<u8> px;
         if (parts[0] == "spr") {
-            if (!gm.SpriteFrame(parts[1], size_t(std::max(0L, num(2, 0))), int(std::max(1L, num(3, 1))), w, ht, px)) {
+            if (!gm.SpriteFrame(parts[1], size_t(std::max(0L, num(2, 0) % 10)), int(std::max(1L, num(3, 1))), w, ht, px)) {
                 SetImageDiag("img " + what + " FAIL: sprite/frame not found or decode failed");
                 return false;
             }
         } else if (parts[0] == "map") {
             // the whole room fitted into the map frame (kMapW x kMapH); the marker moves over it
             ut::GameWin::MapFit fit;
-            if (!gm.MapImage(int(num(1, 0)), kMapW, kMapH, 4.0, fit, px)) {
+            if (!gm.MapImage(int(num(1, 0) % 1000), kMapW, kMapH, 4.0, fit, px)) {
                 SetImageDiag("img " + what + " FAIL: room not drawable");
                 return false;
             }
@@ -558,7 +604,7 @@ struct Module {
             RenderBox(b, w, ht, px);
         } else if (parts[0] == "room") {
             // the save-point window of a room, 310x270 (x scale = the whole 1240x1080 screen at 4)
-            if (!gm.RoomView(int(num(1, 0)), 310, 270, int(std::max(1L, num(2, 4))), w, ht, px)) {
+            if (!gm.RoomView(int(num(1, 0) % 1000), 310, 270, int(std::max(1L, num(2, 4))), w, ht, px)) {
                 SetImageDiag("img " + what + " FAIL: room not drawable");
                 return false;
             }

@@ -2,7 +2,7 @@
  "format": 1,
  "name": "Undertale",
  "title_id": "010080B00AD66000",
- "_about": "Undertale (Switch) companion 0.5. Pages chosen by the module through page.show: NO FILE, CONTINUE (save room + Frisk/Chara), MAP (room map with a marker), OPTIONS (mirror of the game's menu) and an EXPERIMENTAL fight page. All art comes from the player's own game.win via the module; only font metrics (fnt_main.vafn) ship.",
+ "_about": "Undertale (Switch) companion 0.6. Pages chosen by the module through page.show: NO FILE, CONTINUE (save room + Frisk/Chara), MAP (room map with a marker), OPTIONS (mirror of the game's menu) and an EXPERIMENTAL fight page. All art comes from the player's own game.win via the module; only font metrics (fnt_main.vafn) ship.",
  "min_runtime": 20,
  "canvas_w": 1240,
  "canvas_h": 1080,
@@ -142,7 +142,9 @@
       176,
       176
      ],
-     "src": "module:ut:spr:spr_heart:0:11"
+     "src": "module:ut:spr:spr_heart:0:11",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:11"
     },
     {
      "type": "label",
@@ -245,7 +247,7 @@
       1080
      ],
      "src": "module:ut:room:0:4",
-     "src_bind": "ut_room",
+     "src_bind": "ut_room_k",
      "src_format": "module:ut:room:%d:4"
     },
     {
@@ -353,7 +355,7 @@
       240
      ],
      "src": "module:ut:spr:spr_maincharad:0:8",
-     "src_bind": "ut_walk",
+     "src_bind": "ut_walk_k",
      "src_format": "module:ut:spr:spr_maincharad:%d:8",
      "need_bind": "ut_title_frisk"
     },
@@ -366,7 +368,7 @@
       240
      ],
      "src": "module:ut:spr:spr_charad:0:8",
-     "src_bind": "ut_walk",
+     "src_bind": "ut_walk_k",
      "src_format": "module:ut:spr:spr_charad:%d:8",
      "need_bind": "ut_title_chara"
     },
@@ -450,7 +452,7 @@
       662
      ],
      "src": "module:ut:map:0",
-     "src_bind": "ut_map_room",
+     "src_bind": "ut_map_k",
      "src_format": "module:ut:map:%d"
     },
     {
@@ -462,6 +464,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "x_bind": "ut_pl_x",
      "y_bind": "ut_pl_y",
      "need_bind": "ut_pl_on"
@@ -682,6 +686,8 @@
       48
      ],
      "src": "module:ut:spr:spr_heart:0:3",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:3",
      "need_bind": "ut_cur0"
     },
     {
@@ -705,6 +711,8 @@
       48
      ],
      "src": "module:ut:spr:spr_heart:0:3",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:3",
      "need_bind": "ut_cur1"
     },
     {
@@ -728,6 +736,8 @@
       48
      ],
      "src": "module:ut:spr:spr_heart:0:3",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:3",
      "need_bind": "ut_cur2"
     },
     {
@@ -767,6 +777,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur0"
     },
     {
@@ -794,6 +806,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur1"
     },
     {
@@ -821,6 +835,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur2"
     },
     {
@@ -848,6 +864,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur3"
     },
     {
@@ -875,6 +893,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur4"
     },
     {
@@ -902,6 +922,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur5"
     },
     {
@@ -929,6 +951,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur6"
     },
     {
@@ -956,6 +980,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_icur7"
     },
     {
@@ -1232,6 +1258,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur0"
     },
     {
@@ -1259,6 +1287,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur1"
     },
     {
@@ -1286,6 +1316,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur2"
     },
     {
@@ -1313,6 +1345,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur3"
     },
     {
@@ -1340,6 +1374,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur4"
     },
     {
@@ -1367,6 +1403,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur5"
     },
     {
@@ -1394,6 +1432,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur6"
     },
     {
@@ -1421,6 +1461,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "need_bind": "ut_pcur7"
     },
     {
@@ -1529,6 +1571,8 @@
       32
      ],
      "src": "module:ut:spr:spr_heart:0:2",
+     "src_bind": "ut_ep10",
+     "src_format": "module:ut:spr:spr_heart:%d:2",
      "x_bind": "ut_soul_x",
      "y_bind": "ut_soul_y",
      "need_bind": "ut_soul_on"
