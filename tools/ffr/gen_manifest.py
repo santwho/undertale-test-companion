@@ -36,7 +36,8 @@ def tap(rect, action, need=None, **extra):
 
 
 def main():
-    resets = []  # the map views' home resets, run by the module (enforce)
+    derived = []  # the host's computed values (the Logs' Latest)
+    resets = []  # the map views' home resets and the saved minimap choice, run by the module (enforce)
     actions, widgets = {}, [{"type": "image", "rect": [0, 0, W, H], "src_bind": "ffr.page", "src_hold": True}]
     TABS = 6  # kTabCount
     for i in range(TABS):
@@ -85,8 +86,8 @@ def main():
                             "src": "module:ffr:cur:0", "need_bind": "ffr.map.cur_free"})
         # The buttons. While the map follows the player (the view at home: ffr.map.<kind>_follow), + and - set the module's own
         # zoom, and the map keeps following at it. Once the player drags or pinches to look around (ffr.map.<kind>_look), they
-        # zoom that view, as a pinch would. Home takes the zoom on screen (pinch included) as the module's, then the module has
-        # the host send its view home (an enforce rule on ffr.map.<kind>_reset): the map follows the player again at that zoom.
+        # zoom that view, as a pinch would. Home has the host send its view home (an enforce rule on ffr.map.<kind>_reset): the
+        # map follows the player again at the module's zoom (a pinch is let go, so the map eases home in one move).
         bx = MAP[0] + MAP[2] - 16 - 88
         kind = "world" if area == "ffr_world" else "town"
         for key, factor, y in (("in", 1.25, MAP[1] + 16), ("out", 0.8, MAP[1] + 120), ("home", 0, MAP[1] + MAP[3] - 104)):
@@ -112,6 +113,10 @@ def main():
     widgets.append({"type": "image", "rect": [hx, hy, 88, 88], "src_bind": "ffr.map.hud_src", "need_bind": "ffr.map.hud"})
     actions["hud"] = {"kind": "module", "action": "hud", "argument": 0}
     widgets.append(tap([hx - 6, hy - 6, 100, 100], "hud", "ffr.map.hud_tap", haptic="light"))
+    # The choice (hidden or shown) is a persisted flag the module sets, by RS too (enforce rules, gated like its presses)
+    for i, key in enumerate(("shown", "hidden")):
+        actions[f"hud_keep_{key}"] = {"kind": "flag", "flag": "ffr.hide_minimap", "value": i, "enabled_bind": f"ffr.map.hud_keep_{key}"}
+        resets.append({"action": f"hud_keep_{key}", "every_ms": 1})
     # The scope switch in a town or dungeon: World > the place (a breadcrumb; the shown one in gold), Back while the world shows,
     # and the card of a place tapped on the world map: Fast Travel, Cancel while it runs; elsewhere on the card closes it
     actions["mark"] = {"kind": "module", "action": "mark", "argument": "$payload"}
@@ -185,21 +190,34 @@ def main():
     # The conversation log (ffr_pages.h kDialog*): its window as one module picture in 128 px strips that the host scrolls itself, rows
     # of 1 px (ffr.dlog.h: its height) so that the module's follow (ffr.dlog.follow, its last pixel while the window follows the log)
     # keeps the newest line in view, and Latest or the opening of the tab (ffr.dlog.reset) starts it again there; fling and a bar.
-    # The first strip's tap is Earlier (the module refuses the others). Latest below the region: a touch on the list holds off the
-    # host's follow for a moment.
+    # The first strip's tap is Earlier (the module refuses the others). Latest floats over the region's foot while scrolled up.
     DLOG_Y, DLOG_STRIP, DLOG_MAX, LATEST_Y, LATEST_H = HEADER_H + 6, 128, 512, TAB_Y - 86, 76
     actions["dearlier"] = {"kind": "module", "action": "dearlier", "argument": "$payload"}
     actions["dlatest"] = {"kind": "module", "action": "dlatest", "argument": 0}
     widgets.append({"type": "image", "rect": [0, DLOG_Y, W, DLOG_STRIP], "src_bind": "ffr.dlog.{i}", "need_bind": "ffr.dialog",
                     "repeat": DLOG_MAX, "repeat_bind": "ffr.dlog.n", "repeat_dy": DLOG_STRIP, "on_tap": "dearlier", "payload": "{i}",
                     "id": "ffr_dlog_{i}",
-                    "scroll": {"id": "ffr.dlog", "rect": [0, DLOG_Y, W, LATEST_Y - 8 - DLOG_Y], "row_h": 1, "count_bind": "ffr.dlog.h",
+                    "scroll": {"id": "ffr.dlog", "rect": [0, DLOG_Y, W, TAB_Y - 6 - DLOG_Y], "row_h": 1, "count_bind": "ffr.dlog.h",
                                "follow_bind": "ffr.dlog.follow", "reset_bind": "ffr.dlog.reset", "show_bind": "ffr.dialog",
                                "fling": True, "bar": "#FFE0B860", "bar_track": "#40FFFFFF", "bar_w": 6}})
-    widgets.append(tap([0, LATEST_Y - 4, W, LATEST_H], "dlatest", "ffr.dialog", haptic="light"))
-    tw = (W - 60) // 4
-    for i in range(4):
-        actions[f"cat{i}"] = {"kind": "module", "action": "cat", "argument": i}
+    # Latest only while the log is scrolled up (the host's own offset, more than a few pixels above its foot): its picture, then its tap
+    derived += [{"name": "ffr.dlog.left", "terms": [["@scroll_max:ffr.dlog", 1], ["@scroll:ffr.dlog", -1]]},
+                {"name": "ffr.dlog.up", "cmp": "gt", "a": "ffr.dlog.left", "b": 24},
+                {"name": "ffr.dlog.latest", "all_nonzero": ["ffr.dialog", "ffr.dlog.up"]}]
+    LATEST_W = 360  # (ffr_pages.h kDialogLatestW)
+    widgets.append({"type": "image", "rect": [(W - LATEST_W) // 2, LATEST_Y, LATEST_W, LATEST_H - 12], "src_bind": "ffr.dlog.latest_src",
+                    "need_bind": "ffr.dlog.latest"})
+    # Over the log's foot, which runs down to the tabs: the topmost widget takes the tap, so only the button's own rect. Beneath it
+    # an input_block on the button's place while the log shows, so that a touch there is not the list's: the host keeps a list it
+    # holds from following for 500 ms, which would swallow Latest's jump. (The block cannot share Latest's gate: the host judges a
+    # touch before it computes the values that read the scroll offset this tick, so to it the button would still be hidden.)
+    LATEST_TAP = [(W - LATEST_W) // 2, LATEST_Y - 4, LATEST_W, LATEST_H - 4]
+    widgets.append({"type": "rect", "rect": LATEST_TAP, "color": "#00000000", "need_bind": "ffr.dialog", "input_block": True})
+    widgets.append(tap(LATEST_TAP, "dlatest", "ffr.dlog.latest", haptic="light"))
+    CATS = [0, 1, 4, 2, 3]  # kItemTabs: Items, Equipment, Visions, Key Items, Artifacts
+    tw = (W - 60) // len(CATS)
+    for i, cat in enumerate(CATS):
+        actions[f"cat{i}"] = {"kind": "module", "action": "cat", "argument": cat}
         widgets.append(tap([30 + i * tw, 128, tw, 76], f"cat{i}", "ffr.items"))
     actions["scroll_down"] = {"kind": "module", "action": "scroll", "argument": 1}
     actions["scroll_up"] = {"kind": "module", "action": "scroll", "argument": -1}
@@ -208,19 +226,28 @@ def main():
     actions["itap"] = {"kind": "module", "action": "itap", "argument": "$payload"}
     widgets.append(tap([0, ROW_Y, W, TAB_Y - ROW_Y], "itap", "ffr.items", payload="$tap"))
     # Over it, the open list in the host's own scroll region (ffr_pages.h ItemRowKeys, kItemMaxRows, kItemListW, kEqRowW), one per
-    # layout: Items (5 rows), the equipment's choices (5, kEqList*), Key Items and Artifacts (7). One module picture per row, its tap
+    # layout: Items (5 rows), the equipment's choices (5, kEqList*), Key Items and Artifacts (7), the visions (7, kVisRow*), All Visions (8). One module picture per row, its tap
     # naming its row (the topmost widget takes the tap: itap keeps the rest); a new category, member or slot back to the top
     # (ffr.items.reset); fling and a bar
+    VIS_Y = 322  # kVisY
     ITEM_MAX_ROWS, EQ_X, EQ_Y, EQ_ROW_H = 1024, 548 + 10, 388, 112
     actions["irow"] = {"kind": "module", "action": "irow", "argument": "$payload"}
     for gate, (x, y, w, h, rows) in (("ffr.items.use", (30, ROW_Y, W - 60, ROW_H, 5)), ("ffr.items.eq", (EQ_X, EQ_Y, W - 30 - 548 - 20, EQ_ROW_H, 5)),
-                                     ("ffr.items.list", (30, ROW_Y, W - 60, ROW_H, ROWS))):
+                                     ("ffr.items.list", (30, ROW_Y, W - 60, ROW_H, ROWS)),
+                                     ("ffr.items.vis", (30, VIS_Y, 470, 90, 7)), ("ffr.items.visall", (30, VIS_Y, W - 60, 78, 8))):
         widgets.append({"type": "image", "rect": [x, y, w, h], "src_bind": "ffr.items.row{i}", "src_hold": False, "need_bind": gate,
                         "repeat": ITEM_MAX_ROWS, "repeat_bind": "ffr.items.n", "repeat_dy": h, "on_tap": "irow", "payload": "{i}",
                         "id": "ffr_" + gate.split(".")[-1] + "_{i}",
                         "scroll": {"id": gate, "rect": [x, y, w, h * rows], "row_h": h, "count_bind": "ffr.items.n",
                                    "reset_bind": "ffr.items.reset", "show_bind": gate, "fling": True,
                                    "bar": "#FFE0B860", "bar_track": "#40FFFFFF", "bar_w": 6}})
+    # The chosen vision's abilities: one picture in strips, as the quest's detail below (ffr_pages.h kVisDoc*)
+    VDOC = [516, 642, 690, 308]
+    widgets.append({"type": "image", "rect": [VDOC[0], VDOC[1], VDOC[2], 128], "src_bind": "ffr.vtext.{i}", "need_bind": "ffr.items.vis",
+                    "repeat": 64, "repeat_bind": "ffr.vtext_n", "repeat_dy": 128, "id": "ffr_vtext_{i}",
+                    "scroll": {"id": "vtext", "rect": VDOC, "content_h_bind": "ffr.vtext_h", "show_bind": "ffr.items.vis",
+                               "reset_bind": "ffr.vtext_id", "fling": True,
+                               "bar": "#FFE0B860", "bar_track": "#40FFFFFF", "bar_w": 6}})
     # The bestiary: the enemy list on the left, in the host's own scroll region (ffr_pages.h kDexX, kDexListY, kDexW, kDexListH):
     # one module picture per row (kDexRowH), its tap naming its row; the region's rows are 1 px (ffr.dex.h: its height), so that a
     # jump (a reset of the region, then the follow target, the module's DexJumpTarget) sets its exact offset; fling and a bar.
@@ -357,9 +384,10 @@ def main():
         "nav": False,
         "_note": "Generated by tools/ffr/gen_manifest.py. Every picture is composed by the module from the player's own game files.",
         "actions": actions,
+        "derived": derived,
         "enforce": enforce,
-        "flags": {"ffr.turn_view": 0, "ffr.hide_quests": 0, "ffr.hide_interactive": 0},
-        "persist_flags": ["ffr.turn_view", "ffr.hide_quests", "ffr.hide_interactive"],
+        "flags": {"ffr.turn_view": 0, "ffr.hide_quests": 0, "ffr.hide_interactive": 0, "ffr.hide_minimap": 0},
+        "persist_flags": ["ffr.turn_view", "ffr.hide_quests", "ffr.hide_interactive", "ffr.hide_minimap"],
         "enforce_gate": {"point": "ffr.drv.pending", "max": 1},
         "map": map_cfg,
         "pages": [{"id": "main", "widgets": widgets}],

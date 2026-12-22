@@ -15,7 +15,7 @@ OVERLAPS = {
         "Back and the place card share 2 px (x 470-472) in the world view from a town: tapping the foreground card takes precedence",
     **{("irow", "itap", state): "the Items' rows lie over itap, which keeps the cards, members and slots: the host gives the tap to the "
        "topmost widget (mod_input.cpp searches backwards), and itap's own hit-test finds nothing in the lists"
-       for state in ("items", "items_eq", "items_list")},
+       for state in ("items", "items_eq", "items_list", "items_visions", "items_visions_all")},
 }
 # Touch targets for the list, drawer and view controls: at least 64 px on each side
 MIN_SIDE, SIZED = 64, {"bview0", "bview1", "bview2", "vview0", "vview1", "drawer0", "drawer1", "mrow", "hide_quests", "hide_interactive", "dsort0", "dsort1", "dsort2", "dsort3", "draces", "dfilter0", "dfilter1", "drow", "drail", "irow", "dearlier", "dlatest"}
@@ -87,13 +87,25 @@ class Manifest(unittest.TestCase):
                           "reset_bind": "ffr.dlog.reset", "show_bind": "ffr.dialog", "fling": True})
         self.assertEqual((strips["src_bind"], strips["payload"], strips["repeat_bind"], strips["repeat_dy"], strips["rect"][3]),
                          ("ffr.dlog.{i}", "{i}", "ffr.dlog.n", 128, 128))
-        self.assertEqual((strips["repeat"], region["rect"]), (512, [0, 118, 1240, 756]))
+        self.assertEqual((strips["repeat"], region["rect"]), (512, [0, 118, 1240, 844]))
         self.assertIn("bar", region)
-        # Latest below the region (a touch on the list holds off the host's follow), the only other tap on the log
+        # Latest over the region's foot (drawn and hit-tested on top of it), the only other tap on the log
         latest = next(w for w in widgets if w.get("on_tap") == "dlatest")
-        self.assertGreaterEqual(latest["rect"][1], region["rect"][1] + region["rect"][3])
-        self.assertEqual(latest["need_bind"], "ffr.dialog")
-        self.assertEqual([w.get("on_tap") for w in widgets if w.get("need_bind") == "ffr.dialog"], ["dearlier", "dlatest"])
+        self.assertLess(widgets.index(strips), widgets.index(latest))
+        self.assertLessEqual(latest["rect"][1] + latest["rect"][3], region["rect"][1] + region["rect"][3])
+        self.assertEqual((latest["rect"][0], latest["rect"][2]), ((1240 - 360) // 2, 360))
+        # beneath it, on the same place while the log shows, a block: the touch is the button's, not the list's (no follow held off)
+        block = widgets[widgets.index(latest) - 1]
+        self.assertEqual((block.get("input_block"), block["rect"], block["need_bind"], "on_tap" in block), (True, latest["rect"], "ffr.dialog", False))
+        # Latest (its picture and its tap) only while the log is scrolled up: the host's offset more than 24 px above its foot
+        self.assertEqual(latest["need_bind"], "ffr.dlog.latest")
+        self.assertEqual([w.get("on_tap") for w in widgets if w.get("need_bind") == "ffr.dialog"], ["dearlier", None])
+        picture = next(w for w in widgets if w.get("src_bind") == "ffr.dlog.latest_src")
+        self.assertEqual(picture["need_bind"], "ffr.dlog.latest")
+        derived = {d["name"]: d for d in manifest["derived"]}
+        self.assertEqual(derived["ffr.dlog.left"]["terms"], [["@scroll_max:ffr.dlog", 1], ["@scroll:ffr.dlog", -1]])
+        self.assertEqual((derived["ffr.dlog.up"]["cmp"], derived["ffr.dlog.up"]["a"], derived["ffr.dlog.up"]["b"]), ("gt", "ffr.dlog.left", 24))
+        self.assertEqual(derived["ffr.dlog.latest"]["all_nonzero"], ["ffr.dialog", "ffr.dlog.up"])
 
     def test_bestiary_sort(self):
         manifest = json.loads(MANIFEST.read_text())
@@ -141,7 +153,7 @@ class Manifest(unittest.TestCase):
         widgets = manifest["pages"][0]["widgets"]
         self.assertEqual(manifest["actions"]["irow"], {"kind": "module", "action": "irow", "argument": "$payload"})
         rows = [w for w in widgets if w.get("on_tap") == "irow"]
-        self.assertEqual({w["need_bind"] for w in rows}, {"ffr.items.use", "ffr.items.eq", "ffr.items.list"})
+        self.assertEqual({w["need_bind"] for w in rows}, {"ffr.items.use", "ffr.items.eq", "ffr.items.list", "ffr.items.vis", "ffr.items.visall"})
         itap = next(i for i, w in enumerate(widgets) if w.get("on_tap") == "itap")
         self.assertFalse({"on_swipe_up", "on_swipe_down"} & set(widgets[itap]))  # (the host scrolls the lists)
         for w in rows:
@@ -153,6 +165,13 @@ class Manifest(unittest.TestCase):
             self.assertEqual((w["src_bind"], w["payload"], w["repeat_bind"], w["repeat_dy"]), ("ffr.items.row{i}", "{i}", "ffr.items.n", w["rect"][3]))
             self.assertGreaterEqual(w["repeat"], 600)
             self.assertIn("bar", region)
+        # the five categories in the bar's order, and the chosen vision's abilities in their own region, clear of the visions' list
+        self.assertEqual([manifest["actions"][f"cat{i}"]["argument"] for i in range(5)], [0, 1, 4, 2, 3])
+        doc = next(w for w in widgets if w.get("src_bind") == "ffr.vtext.{i}")
+        left = next(w for w in rows if w["need_bind"] == "ffr.items.vis")["scroll"]["rect"]
+        x, y, w, h = doc["scroll"]["rect"]
+        self.assertEqual((doc["need_bind"], doc["scroll"]["show_bind"], doc["scroll"]["reset_bind"]), ("ffr.items.vis", "ffr.items.vis", "ffr.vtext_id"))
+        self.assertTrue(x >= left[0] + left[2] and x + w <= 1210 and y + h <= 968 and left[1] + left[3] <= 968)
         # the Quests' list still scrolls with a swipe (the module's scroll action)
         self.assertEqual(next(w for w in widgets if w.get("on_tap") == "qtap")["on_swipe_up"], "scroll_down")
 
@@ -229,6 +248,16 @@ class Manifest(unittest.TestCase):
             self.assertEqual(box["need_bind"], "ffr.map.toggles")
             picture = next(w for w in manifest["pages"][0]["widgets"] if w.get("src_bind") == f"ffr.map.{name}_src")
             self.assertEqual(picture["need_bind"], "ffr.map.toggles")
+
+    def test_minimap_choice_is_kept(self):
+        manifest = json.loads(MANIFEST.read_text())
+        self.assertEqual(manifest["flags"]["ffr.hide_minimap"], 0)
+        self.assertIn("ffr.hide_minimap", manifest["persist_flags"])
+        for value, key in enumerate(("shown", "hidden")):
+            name = f"hud_keep_{key}"
+            self.assertEqual(manifest["actions"][name], {"kind": "flag", "flag": "ffr.hide_minimap", "value": value,
+                                                         "enabled_bind": f"ffr.map.{name}"})
+            self.assertIn({"action": name, "every_ms": 1}, manifest["enforce"])
 
     def test_bestiary_list(self):
         manifest = json.loads(MANIFEST.read_text())
