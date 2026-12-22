@@ -42,7 +42,7 @@ static int g_fail = 0;
     } while (0)
 
 static FILE* g_win = nullptr;
-static std::string g_save;
+static std::string g_save, g_ini;
 static std::map<std::string, std::string> g_text;
 static std::map<std::string, int64_t> g_int;
 
@@ -56,9 +56,10 @@ static size_t ReadRomfs(void*, const char* path, uint64_t off, void* out, size_t
     return std::fread(out, 1, n, g_win);
 }
 static size_t ReadSave(void*, const char* rel, uint64_t off, void* out, size_t n) {
-    if (std::strcmp(rel, "file0") != 0 || off >= g_save.size()) return 0;
-    const size_t k = std::min(n, size_t(g_save.size() - off));
-    std::memcpy(out, g_save.data() + off, k);
+    const std::string& f = std::strcmp(rel, "file0") == 0 ? g_save : std::strcmp(rel, "undertale.ini") == 0 ? g_ini : std::string();
+    if (off >= f.size()) return 0;
+    const size_t k = std::min(n, size_t(f.size() - off));
+    std::memcpy(out, f.data() + off, k);
     return k;
 }
 static void Log(void*, uint32_t, const char* m) { std::printf("  [log] %s\n", m); }
@@ -170,7 +171,7 @@ int main() {
 
     // Before any save: logo state, no crash.
     mod->tick(inst, &host);
-    CHECK(g_int["ut.on_title"] == 1 && g_int["ut.on_main"] == 0, "no save: logo");
+    CHECK(g_int["ut.v_logo"] == 1 && g_int["ut.v_cont"] == 0, "no save yet: logo");
     CHECK(g_int["ut.has_save"] == 0, "no save flag");
 
     // Find a room index from the game's own ROOM list (room_ruins12A is "Ruins - Mouse Hole").
@@ -211,10 +212,19 @@ int main() {
 
     for (int i = 0; i < 130; ++i) mod->tick(inst, &host);
     CHECK(g_int["ut.has_save"] == 1, "save parsed");
-    CHECK(g_int["ut.on_title"] == 1, "still on the logo before the timer");
-    CHECK(ext->on_action(inst, "skip_title", 0), "skip_title");
+    CHECK(g_int["ut.v_logo"] == 1, "still on the logo before the timer");
+    CHECK(ext->on_action(inst, "go", 1), "go continue");
     mod->tick(inst, &host);
-    CHECK(g_int["ut.on_main"] == 1 && g_int["ut.on_title"] == 0, "main view after skip");
+    CHECK(g_int["ut.v_cont"] == 1 && g_int["ut.v_logo"] == 0 && g_int["ut.v_nofile"] == 0, "continue panel");
+    CHECK(g_text["ut.c_name"] == "Frisk" && g_text["ut.c_lv"] == "LV 3" && g_text["ut.c_hp"] == "28 / 28", "continue texts");
+    CHECK(g_text["ut.dbg"] == "file0 ok | ini no encontrado", "dbg '%s'", g_text["ut.dbg"].c_str());
+    CHECK(ext->on_action(inst, "go", 3), "go map");
+    mod->tick(inst, &host);
+    CHECK(g_int["ut.v_map"] == 1 && g_int["ut.v_game"] == 1 && g_int["ut.hl_map"] == 1 && g_int["ut.lo_opts"] == 1, "map view");
+    CHECK(ext->on_action(inst, "go", 2), "go options");
+    mod->tick(inst, &host);
+    CHECK(g_int["ut.v_opts"] == 1 && g_int["ut.hl_opts"] == 1 && g_int["ut.lo_map"] == 1, "options view");
+    CHECK(!ext->on_action(inst, "go", 7), "go out of range refused");
 
     std::printf("published:\n");
     for (auto& [k, v] : g_text) std::printf("  %-14s = %s\n", k.c_str(), v.c_str());
@@ -238,7 +248,7 @@ int main() {
     CHECK(ext->on_action(inst, "nav", 2), "nav action");
     mod->tick(inst, &host);
     CHECK(g_int["ut.tab"] == 2, "tab published");
-    CHECK(g_int["ut.show_cell"] == 1 && g_int["ut.show_stat"] == 0, "tab gates");
+    CHECK(g_int["ut.show_cell"] == 1 && g_int["ut.show_stat"] == 0 && g_int["ut.sel_cell"] == 1, "tab gates");
     CHECK(!ext->on_action(inst, "nav", 9), "nav out of range is refused");
     CHECK(!ext->on_action(inst, "nonsense", 0), "unknown action is refused");
 
@@ -312,6 +322,36 @@ int main() {
     CHECK(g_text["ut.t_name"] == "\"Chara\"", "garbage save ignored");
 
     mod->destroy(inst);
+
+    // Scenario: only undertale.ini is readable (what the Continue screen itself uses).
+    g_save.clear();
+    g_ini = "[General]\nName=\"Oa\"\nLove=\"1.000000\"\nTime=\"2760.000000\"\nKills=\"0.000000\"\nRoom=\"" +
+            std::to_string(room) + ".000000\"\nGameStarted=\"1.000000\"\n[Toriel]\nTK=\"0.000000\"\n";
+    void* ini = mod->create(&host, "{}");
+    sext->configure(ini, &sapi);
+    for (int i = 0; i < 5; ++i) mod->tick(ini, &host);
+    ext->on_action(ini, "go", 1);
+    mod->tick(ini, &host);
+    CHECK(g_int["ut.v_cont"] == 1, "ini only: continue panel");
+    CHECK(g_text["ut.c_name"] == "Oa" && g_text["ut.c_lv"] == "LV 1" && g_text["ut.c_hp"] == "20 / 20", "ini texts");
+    CHECK(g_text["ut.t_time"] == "1:32" && g_text["ut.loc"] == "Ruins - Mouse Hole", "ini time/loc '%s' '%s'", g_text["ut.t_time"].c_str(), g_text["ut.loc"].c_str());
+    CHECK(g_text["ut.c_gold"].empty() && g_text["ut.item0"].empty(), "ini only: no gold/items");
+    CHECK(g_text["ut.dbg"] == "file0 no encontrado | ini ok", "ini dbg '%s'", g_text["ut.dbg"].c_str());
+    mod->destroy(ini);
+
+    // Scenario: nothing readable: NO FILE, Options/Map refused, and the logo times out to it.
+    g_ini.clear();
+    void* nofile = mod->create(&host, "{}");
+    sext->configure(nofile, &sapi);
+    for (int i = 0; i < 100; ++i) mod->tick(nofile, &host);
+    CHECK(g_int["ut.v_logo"] == 1, "no save: logo first");
+    for (int i = 0; i < 900; ++i) mod->tick(nofile, &host);
+    CHECK(g_int["ut.v_nofile"] == 1 && g_int["ut.v_logo"] == 0, "no save: logo times out to NO FILE");
+    ext->on_action(nofile, "go", 2);
+    mod->tick(nofile, &host);
+    CHECK(g_int["ut.v_nofile"] == 1 && g_int["ut.v_opts"] == 0, "no save: options not reachable");
+    CHECK(g_text["ut.dbg"] == "file0 no encontrado | ini no encontrado", "none dbg '%s'", g_text["ut.dbg"].c_str());
+    mod->destroy(nofile);
     std::printf(g_fail ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

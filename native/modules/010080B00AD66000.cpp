@@ -54,12 +54,15 @@ constexpr u64 kTitleId = UINT64_C(0x010080B00AD66000);
 
 // Ticks run at 60 Hz. The logo stays up for this long after the companion starts; a tap skips it.
 // With no readable save the logo simply stays.
-constexpr u32 kTitleTicks = 60 * 20;
+constexpr u32 kTitleTicks = 60 * 15;
 constexpr u32 kSavePollTicks = 60; // re-read the save once a second
 constexpr u32 kSaveRetryTicks = 120;
 
-// Save file names tried in order (relative to the title's save directory).
-const char* const kSaveNames[] = {"file0", "/file0", "save/file0", "saves/file0", "data/file0"};
+// Save file names tried in order (relative to the title's save directory). The first hit is
+// remembered. undertale.ini is read as well: it holds name, LV, room and time of the last save.
+const char* const kSaveNames[] = {"file0", "File0", "FILE0", "save/file0", "saves/file0", "data/file0", "file0.sav"};
+const char* const kIniNames[] = {"undertale.ini", "Undertale.ini", "save/undertale.ini", "saves/undertale.ini",
+                                 "data/undertale.ini"};
 constexpr size_t kSaveCap = 64 * 1024;
 
 // EXP needed to reach LV n+1 (index n-1), from scr_levelup of the 1.11 game.
@@ -68,6 +71,7 @@ constexpr int kXpForLv[20] = {0, 10, 30, 70, 120, 200, 300, 500, 800, 1200,
 
 struct SaveData {
     bool valid = false;
+    bool full = false; // true when file0 was read (every stat); false: only undertale.ini
     std::string name;
     int lv = 1, maxhp = 20, at = 0, wat = 0, df = 0, adef = 0, xp = 0, gold = 0, kills = 0;
     int weapon = 0, armor = 0, room = -1;
@@ -124,10 +128,46 @@ SaveData ParseFile0(const std::string& text) {
     s.room = l.size() > 547 ? Int(l, 547) : -1;
     s.time_frames = l.size() > 548 ? Num(l, 548) : 0;
     s.valid = true;
+    s.full = true;
     return s;
 }
 
 // A key of the language table: letters, digits and underscores (room keys carry capitals).
+// undertale.ini: [General] Name="x" Love="1.000000" Time="1234.000000" Kills=".." Room="18.000000".
+// It is written on every save and is enough for the Continue panel.
+SaveData ParseIni(const std::string& text) {
+    SaveData s;
+    bool general = false, have_name = false;
+    for (const std::string& raw : SplitLines(text)) {
+        std::string l = raw;
+        while (!l.empty() && std::isspace(static_cast<unsigned char>(l.back()))) l.pop_back();
+        if (l.empty()) continue;
+        if (l[0] == '[') {
+            general = l == "[General]" || l == "[general]";
+            continue;
+        }
+        if (!general) continue;
+        const size_t eq = l.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = l.substr(0, eq), val = l.substr(eq + 1);
+        if (val.size() >= 2 && val.front() == '"' && val.back() == '"') val = val.substr(1, val.size() - 2);
+        auto num = [&](const std::string& v) {
+            char* end = nullptr;
+            const double d = std::strtod(v.c_str(), &end);
+            return (end == v.c_str() || !std::isfinite(d)) ? 0.0 : d;
+        };
+        if (key == "Name") { s.name = val; have_name = !val.empty(); }
+        else if (key == "Love") s.lv = std::clamp(int(std::lround(num(val))), 1, 20);
+        else if (key == "Time") s.time_frames = std::max(0.0, num(val));
+        else if (key == "Kills") s.kills = std::max(0, int(std::lround(num(val))));
+        else if (key == "Room") s.room = int(std::lround(num(val)));
+    }
+    if (!have_name) return s;
+    s.maxhp = s.lv >= 20 ? 99 : 16 + 4 * s.lv; // the game's own rule for max HP
+    s.valid = true;
+    return s;
+}
+
 bool IsKeyName(const std::string& s) {
     if (s.empty()) return false;
     for (unsigned char c : s)
@@ -195,12 +235,12 @@ struct Module {
     u32 ticks = 0;
     u32 next_save_poll = 0;
     int tab = 1; // 0 ITEM, 1 STAT, 2 CELL
-    bool title_skipped = false;
+    int screen = 0; // 0 logo, 1 Continue panel, 2 Options (field menu), 3 Map
 
-    std::string save_name_used;
-    std::string save_raw;
+    std::string save_name_used, ini_name_used, dbg = "buscando partida...";
+    std::string save_raw, ini_raw;
     SaveData save;
-    bool logged_save = false, logged_nosave = false, logged_gm = false;
+    bool logged_nosave = false, logged_gm = false;
 
     std::unordered_map<std::string, std::string> lang;
     bool lang_built = false;
@@ -323,27 +363,49 @@ struct Module {
     }
 
     // ---- save ------------------------------------------------------------------------------
-    bool ReadSave() {
-        if (!has_save_api || !save_api.read_save_file) return false;
+    // First name that answers with enough bytes; `used` remembers it for the next poll.
+    std::string ReadFirst(const char* const* names, size_t count, std::string& used) {
         std::vector<u8> buf(kSaveCap);
-        std::vector<const char*> names;
-        if (!save_name_used.empty()) names.push_back(save_name_used.c_str());
-        for (const char* n : kSaveNames) names.push_back(n);
-        for (const char* n : names) {
+        std::vector<const char*> order;
+        if (!used.empty()) order.push_back(used.c_str());
+        for (size_t i = 0; i < count; ++i) order.push_back(names[i]);
+        for (const char* n : order) {
             const size_t got = save_api.read_save_file(save_api.userdata, n, 0, buf.data(), buf.size());
-            if (got < 64) continue;
-            std::string raw(reinterpret_cast<const char*>(buf.data()), got);
-            if (raw == save_raw && save_name_used == n) return true; // unchanged
-            SaveData s = ParseFile0(raw);
-            if (!s.valid) continue;
-            save_raw = std::move(raw);
-            save = std::move(s);
-            if (save_name_used != n) Log(std::string("save found: ") + n + " (" + std::to_string(got) + " bytes)");
-            save_name_used = n;
-            Log("save read: " + save.name + " LV " + std::to_string(save.lv) + " room " + std::to_string(save.room));
-            return true;
+            if (got < 16) continue;
+            used = n;
+            return std::string(reinterpret_cast<const char*>(buf.data()), got);
         }
-        return false;
+        used.clear();
+        return {};
+    }
+
+    // Reads file0 (every stat) and undertale.ini (name, LV, room, time). Returns true when a save
+    // is available. A file that does not parse never replaces a good one.
+    bool ReadSave() {
+        if (!has_save_api || !save_api.read_save_file) {
+            dbg = "el host no dio acceso a la partida";
+            return save.valid;
+        }
+        const std::string raw0 = ReadFirst(kSaveNames, std::size(kSaveNames), save_name_used);
+        const std::string rawi = ReadFirst(kIniNames, std::size(kIniNames), ini_name_used);
+        const SaveData f = raw0.empty() ? SaveData{} : ParseFile0(raw0);
+        const SaveData i = rawi.empty() ? SaveData{} : ParseIni(rawi);
+        dbg = std::string("file0 ") + (f.valid ? "ok" : raw0.empty() ? "no encontrado" : "ilegible") + " | ini " +
+              (i.valid ? "ok" : rawi.empty() ? "no encontrado" : "ilegible");
+        if (raw0 == save_raw && rawi == ini_raw && save.valid) return true; // unchanged
+        if (f.valid) {
+            save = f;
+        } else if (i.valid && !save.full) {
+            save = i;
+        } else if (i.valid && save.full && i.name != save.name) {
+            save = i; // another save slot/name: the old full data no longer applies
+        }
+        save_raw = raw0;
+        ini_raw = rawi;
+        if (f.valid || i.valid)
+            Log("save read: " + save.name + " LV " + std::to_string(save.lv) + " room " + std::to_string(save.room) +
+                (save.full ? " (file0=" + save_name_used + ")" : " (ini only)"));
+        return save.valid;
     }
 
     // ---- font ------------------------------------------------------------------------------
@@ -549,13 +611,14 @@ struct Module {
 
     // ---- state ---------------------------------------------------------------------------------
     bool OnAction(const std::string& action, int64_t arg) {
-        if (action == "nav") {
-            if (arg < 0 || arg > 2) return false;
-            tab = int(arg);
+        if (action == "go") { // 0 logo, 1 Continue panel, 2 Options, 3 Map
+            if (arg < 0 || arg > 3) return false;
+            screen = int(arg);
             return true;
         }
-        if (action == "skip_title") {
-            title_skipped = true;
+        if (action == "nav") { // tab of the Options panel: 0 ITEM, 1 STAT, 2 CELL
+            if (arg < 0 || arg > 2) return false;
+            tab = int(arg);
             return true;
         }
         if (action == "refresh") {
@@ -567,6 +630,7 @@ struct Module {
 
     void Tick() {
         ++ticks;
+        if (screen == 0 && ticks >= kTitleTicks) screen = 1;
         if (ticks >= next_save_poll) {
             const bool ok = ReadSave();
             next_save_poll = ticks + (ok ? kSavePollTicks : kSaveRetryTicks);
@@ -592,46 +656,64 @@ struct Module {
         if (h) host = *h;
         if (!host.begin_output || !host.publish_i64 || !host.publish_text || !host.end_output) return;
         const bool have = save.valid;
-        const bool main_view = have && (title_skipped || ticks >= kTitleTicks);
+        // Options and Map need a save; without one the Continue panel ("NO FILE") stays.
+        const int view = (!have && screen >= 2) ? 1 : screen;
         host.begin_output(host.userdata);
         Out("ut.ready", 1);
         Out("ut.has_save", have ? 1 : 0);
-        Out("ut.on_title", main_view ? 0 : 1);
-        Out("ut.on_main", main_view ? 1 : 0);
+        Out("ut.v_logo", view == 0 ? 1 : 0);
+        Out("ut.v_cont", view == 1 && have ? 1 : 0);
+        Out("ut.v_nofile", view == 1 && !have ? 1 : 0);
+        Out("ut.v_opts", view == 2 ? 1 : 0);
+        Out("ut.v_map", view == 3 ? 1 : 0);
+        Out("ut.v_game", view >= 2 ? 1 : 0);
+        Out("ut.v_back", view >= 1 ? 1 : 0);
+        Out("ut.hl_opts", view == 2 ? 1 : 0);
+        Out("ut.lo_opts", view == 2 ? 0 : 1);
+        Out("ut.hl_map", view == 3 ? 1 : 0);
+        Out("ut.lo_map", view == 3 ? 0 : 1);
         Out("ut.tab", tab);
-        Out("ut.show_item", main_view && tab == 0 ? 1 : 0);
-        Out("ut.show_stat", main_view && tab == 1 ? 1 : 0);
-        Out("ut.show_cell", main_view && tab == 2 ? 1 : 0);
+        Out("ut.show_item", view == 2 && tab == 0 ? 1 : 0);
+        Out("ut.show_stat", view == 2 && tab == 1 ? 1 : 0);
+        Out("ut.show_cell", view == 2 && tab == 2 ? 1 : 0);
         Out("ut.sel_item", tab == 0 ? 1 : 0);
         Out("ut.sel_stat", tab == 1 ? 1 : 0);
         Out("ut.sel_cell", tab == 2 ? 1 : 0);
+        Out("ut.dbg", dbg);
         if (have) {
             const int lv = save.lv;
             const int next = lv >= 20 ? 0 : std::max(0, kXpForLv[lv] - save.xp);
+            const std::string hp = std::to_string(save.maxhp);
             Out("ut.lv", lv);
             Out("ut.t_name", "\"" + save.name + "\"");
+            Out("ut.c_name", save.name);
+            Out("ut.c_lv", "LV " + std::to_string(lv));
+            Out("ut.c_hp", hp + " / " + hp);
+            Out("ut.c_gold", save.full ? Template("stat_menu_gold", "GOLD: \\[G]", std::to_string(save.gold)) : std::string());
             Out("ut.t_lv", Template("stat_menu_lv", "LV  \\[1]", std::to_string(lv)));
-            Out("ut.t_hp", Template("stat_menu_hp", "HP  \\[1] / \\[2]", std::to_string(save.maxhp), std::to_string(save.maxhp)));
-            Out("ut.t_at", Template("stat_menu_at", "AT  \\[1] (\\[2])", std::to_string(save.at), std::to_string(save.wat)));
-            Out("ut.t_df", Template("stat_menu_df", "DF  \\[1] (\\[2])", std::to_string(save.df), std::to_string(save.adef)));
-            Out("ut.t_exp", Template("stat_menu_exp", "EXP: \\[1]", std::to_string(save.xp)));
-            Out("ut.t_next", Template("stat_menu_next", "NEXT: \\[1]", std::to_string(next)));
-            Out("ut.t_weapon", Template("stat_menu_weapon", "WEAPON: \\[1]", ItemName(save.weapon)));
-            Out("ut.t_armor", Template("stat_menu_armor", "ARMOR: \\[1]", ItemName(save.armor)));
-            Out("ut.t_gold", Template("stat_menu_gold", "GOLD: \\[G]", std::to_string(save.gold)));
+            Out("ut.t_hp", Template("stat_menu_hp", "HP  \\[1] / \\[2]", hp, hp));
+            if (save.full) {
+                Out("ut.t_at", Template("stat_menu_at", "AT  \\[1] (\\[2])", std::to_string(save.at), std::to_string(save.wat)));
+                Out("ut.t_df", Template("stat_menu_df", "DF  \\[1] (\\[2])", std::to_string(save.df), std::to_string(save.adef)));
+                Out("ut.t_exp", Template("stat_menu_exp", "EXP: \\[1]", std::to_string(save.xp)));
+                Out("ut.t_next", Template("stat_menu_next", "NEXT: \\[1]", std::to_string(next)));
+                Out("ut.t_weapon", Template("stat_menu_weapon", "WEAPON: \\[1]", ItemName(save.weapon)));
+                Out("ut.t_armor", Template("stat_menu_armor", "ARMOR: \\[1]", ItemName(save.armor)));
+                Out("ut.t_gold", Template("stat_menu_gold", "GOLD: \\[G]", std::to_string(save.gold)));
+            }
             // The small box of the field menu: name, LV, HP, gold.
             Out("ut.b_lv", "LV " + std::to_string(lv));
-            Out("ut.b_hp", "HP " + std::to_string(save.maxhp) + "/" + std::to_string(save.maxhp));
-            Out("ut.b_gold", std::to_string(save.gold) + "G");
+            Out("ut.b_hp", "HP " + hp + "/" + hp);
+            Out("ut.b_gold", save.full ? std::to_string(save.gold) + "G" : std::string());
             Out("ut.t_time", Time(save.time_frames));
             Out("ut.loc", Location(save.room));
             Out("ut.room_src", "module:room:" + RoomName(save.room));
             for (int i = 0; i < 8; ++i) {
                 char k[24];
                 std::snprintf(k, sizeof k, "ut.item%d", i);
-                Out(k, ItemName(save.item[size_t(i)]));
+                Out(k, save.full ? ItemName(save.item[size_t(i)]) : std::string());
                 std::snprintf(k, sizeof k, "ut.cell%d", i);
-                Out(k, PhoneName(save.phone[size_t(i)]));
+                Out(k, save.full ? PhoneName(save.phone[size_t(i)]) : std::string());
             }
             // Frisk walks at LV 1-9, stands still at LV 10-18, Chara from LV 19.
             const char* spr = lv >= 19 ? "spr_charar" : "spr_maincharar";

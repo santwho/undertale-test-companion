@@ -11,22 +11,24 @@ todos los dibujos, la fuente y los textos salen de tu `romfs/game.win` y tu part
 3. Build ID fijado en el paquete: `24DB41FCD513D080` (exefs/main de tu update 1.11).
    Para otra versión del juego cambia `UNDERTALE_BUILD_ID` en `.github/workflows/undertale.yml`.
 
-## Qué muestra
-- Al iniciar: el logo (`spr_undertaletitle`). Pasados ~20 s (o al tocarlo) y si hay partida
-  legible, pasa al panel principal. Sin partida guardada se queda el logo.
-- Panel principal: mapa de la room guardada (de los tiles del juego) atenuado de fondo, ubicación
-  arriba a la derecha (p. ej. "Ruins - Mouse Hole"), cuadro nombre/LV/HP/oro, menú ITEM/STAT/CELL
-  (el corazón marca la pestaña; se cambia tocando), panel derecho con STAT (nombre, LV, HP, AT,
-  DF, EXP, NEXT, WEAPON, ARMOR, GOLD), lista de objetos o de celular, tiempo de juego y Frisk.
-- Personaje por LV: 1–9 Frisk caminando, 10–18 Frisk quieto, 19–20 Chara (LV 10 queda quieto).
+## Pantallas (como tus capturas)
+- **Logo**: al iniciar. Un toque, o ~15 s, pasa al panel Continue.
+- **Continue**: marco blanco con el mapa de la room guardada atenuado, nombre / LV / tiempo,
+  ubicación, Frisk (LV 1–9 caminando, 10–18 quieto, 19+ Chara), oro y barra de HP. Un toque entra
+  al juego. Sin partida legible muestra "NO FILE --:--".
+- **Options** (el menú X/Y): cuadro nombre/LV/HP/G, ITEM / STAT / CELL (se cambian tocando) y el
+  panel con objetos, estadísticas o celular.
+- **Map**: la room guardada enmarcada. Botones Map / Options abajo; la esquina superior izquierda
+  vuelve al panel Continue.
+- Línea gris pequeña abajo: qué archivos de guardado pudo leer (`file0 ok | ini ok`...). Si dice
+  "no encontrado", el host no está dando esos archivos y hay que averiguar el nombre real.
 
 ## Límites conocidos
-- Lee el archivo de guardado, no la memoria: se actualiza cuando el juego guarda. El HP actual no
-  se guarda (el juego lo rellena al cargar), se muestra el máximo.
-- No detecta en vivo el título, la pantalla Continue ni el menú Y/X abiertos; eso requiere
-  ingeniería inversa del runner. Por eso el logo es por tiempo/toque.
-- Nombre del archivo de guardado en Switch: prueba `file0` y algunas rutas; el log (`UT ...`) dice
-  cuál encontró o que no encontró ninguna.
+- Lee el guardado, no la memoria del juego: se actualiza cuando el juego guarda. El HP actual no
+  se guarda, se muestra el máximo.
+- No sabe en vivo en qué pantalla del juego estás (título, Continue, menú abierto, dónde está el
+  alma). Por eso el cambio de pantalla es por toque/tiempo y el Map muestra la room del último
+  guardado, sin alma. Hacerlo en vivo requiere ingeniería inversa del runner de Switch.
 
 ## Prueba en escritorio (con tu game.win)
     g++ -std=c++20 -O1 -Inative/undertale/sdk -Inative/undertale/third_party -Inative/modules \
